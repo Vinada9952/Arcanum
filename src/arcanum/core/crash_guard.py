@@ -6,12 +6,9 @@ superviseur léger (~12 Mo RAM) avant tout chargement de ``Qt6WebEngineCore.dll`
 Architecture à deux niveaux :
 1. **Politique WebGL par domaine** : chaque site est chargé avec WebGL activé
    par défaut, sauf si son domaine figure dans ``webgl_disabled_hosts``.
-2. **Superviseur hors-processus** : si un crash natif (ex: ``0xC0000005`` dans le
-   thread GPU *in-process* de ``Qt6WebEngineCore.dll``) termine le processus
-   principal du navigateur, le processus superviseur parent identifie le site en
-   cours de chargement via ``crash_journal.json``, ajoute son domaine à
-   ``webgl_disabled_hosts`` dans ``config.json`` et relance automatiquement
-   Arcanum (avec protection anti-boucle de crash).
+2. **Superviseur hors-processus** : si un crash natif termine le processus
+   principal, le superviseur relance Arcanum en mode GPU de compatibilité
+   (ANGLE/OpenGL sans composition GPU), sans changer la politique WebGL par site.
 """
 
 from __future__ import annotations
@@ -116,8 +113,7 @@ class RecoveryDecision:
 
     should_restart: bool
     reason: str
-    disabled_host: str = ""
-    force_global_disable_webgl: bool = False
+    force_safe_gpu: bool = False
 
 
 class CrashJournal:
@@ -203,40 +199,14 @@ def is_crash_exit_code(returncode: int, *, clean_exit: bool) -> bool:
     return not clean_exit
 
 
-def _add_host_to_config_file(data_dir: Path, host: str) -> bool:
-    """Ajoute ``host`` à ``webgl_disabled_hosts`` dans ``config.json`` sans charger Qt.
-
-    Retourne ``True`` si le domaine a été nouvellement ajouté, ``False`` s'il y figurait déjà.
-    """
-    norm = normalize_webgl_host(host)
-    if not norm:
-        return False
-    cfg_path = data_dir / "config.json"
-    data: dict = {}
-    if cfg_path.is_file():
-        try:
-            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except Exception:
-            data = {}
-    existing = sanitize_webgl_disabled_hosts(data.get("webgl_disabled_hosts") or [])
-    if is_host_webgl_disabled(norm, existing):
-        return False
-    existing.append(norm)
-    data["webgl_disabled_hosts"] = sanitize_webgl_disabled_hosts(existing)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return True
-
-
 def analyze_crash_and_plan_recovery(
     data_dir: Path,
     returncode: int,
     *,
     now: float | None = None,
+    safe_gpu_active: bool = False,
 ) -> RecoveryDecision:
-    """Analyse un arrêt du processus navigateur et prépare la relance sans WebGL si approprié."""
+    """Relance en mode GPU compatible sans modifier la politique WebGL des sites."""
     ts_now = time.time() if now is None else now
     journal_path = Path(data_dir).resolve() / CRASH_JOURNAL_FILENAME
     state: dict = {}
@@ -260,22 +230,6 @@ def analyze_crash_and_plan_recovery(
     if len(raw_timestamps) >= MAX_RECOVERY_RESTARTS:
         return RecoveryDecision(should_restart=False, reason="crash_loop_detected")
 
-    # Identifier l'URL externe la plus récente en cours de chargement au moment du crash
-    candidates: list[str] = []
-    active_url = str(state.get("active_url") or "")
-    if active_url:
-        candidates.append(active_url)
-    for u in reversed(state.get("recent_urls") or []):
-        if isinstance(u, str) and u not in candidates:
-            candidates.append(u)
-
-    newly_disabled_host = ""
-    for candidate_url in candidates:
-        host = extract_recoverable_host(candidate_url)
-        if host and _add_host_to_config_file(Path(data_dir).resolve(), host):
-            newly_disabled_host = host
-            break
-
     # Enregistrer cet essai de récupération pour bloquer toute boucle infinie
     raw_timestamps.append(ts_now)
     state["recovery_timestamps"] = raw_timestamps
@@ -290,21 +244,15 @@ def analyze_crash_and_plan_recovery(
     except Exception:
         pass
 
-    if newly_disabled_host:
-        return RecoveryDecision(
-            should_restart=True,
-            reason="site_webgl_disabled",
-            disabled_host=newly_disabled_host,
-            force_global_disable_webgl=False,
-        )
+    if safe_gpu_active:
+        return RecoveryDecision(should_restart=False, reason="safe_gpu_crashed")
 
-    # Le crash s'est produit sans nouveau domaine identifiable (ou le domaine avait déjà WebGL coupé) :
-    # tenter une dernière relance avec WebGL désactivé globalement.
+    # Un crash natif ne prouve pas que le site courant est incompatible avec WebGL.
+    # Changer le backend global préserve WebGL pour Onshape et les autres sites.
     return RecoveryDecision(
         should_restart=True,
-        reason="global_webgl_fallback",
-        disabled_host="",
-        force_global_disable_webgl=True,
+        reason="safe_gpu_fallback",
+        force_safe_gpu=True,
     )
 
 
@@ -329,6 +277,9 @@ def build_worker_command(child_argv: Sequence[str], *, entry_script: Path | None
         or not exe_stem.startswith("python")
     )
     if is_frozen_exe:
+        executable = Path(sys.argv[0])
+        if executable.suffix.lower() == ".exe" and executable.is_file():
+            return [str(executable.resolve()), *child_argv]
         return [sys.executable, *child_argv]
     if entry_script is not None and entry_script.is_file():
         return [sys.executable, str(entry_script), *child_argv]
@@ -359,7 +310,7 @@ def run_supervisor_loop(
     *,
     entry_script: Path | None = None,
 ) -> int:
-    """Exécute Arcanum sous surveillance et le relance automatiquement sans WebGL en cas de crash."""
+    """Surveille Arcanum et relance une fois en mode GPU compatible après un crash natif."""
     data_dir = default_config_dir(argv)
     current_args = _strip_recovered_flags(argv)
     env = os.environ.copy()
@@ -370,27 +321,29 @@ def run_supervisor_loop(
         proc = subprocess.run(cmd, env=env, check=False)
         rc = proc.returncode
 
-        decision = analyze_crash_and_plan_recovery(data_dir, rc)
+        decision = analyze_crash_and_plan_recovery(
+            data_dir,
+            rc,
+            safe_gpu_active="--safe-gpu" in current_args,
+        )
         if not decision.should_restart:
-            if decision.reason == "crash_loop_detected" and sys.stderr is not None:
+            if decision.reason == "safe_gpu_crashed" and sys.stderr is not None:
+                sys.stderr.write(
+                    "[Arcanum CrashGuard] Le crash persiste en mode GPU de compatibilité ; "
+                    "arrêt de la relance automatique.\n"
+                )
+            elif decision.reason == "crash_loop_detected" and sys.stderr is not None:
                 sys.stderr.write(
                     "[Arcanum CrashGuard] Boucle de crash détectée ; arrêt de la relance automatique.\n"
                 )
             return rc
 
         current_args = _strip_recovered_flags(current_args)
-        if decision.disabled_host:
+        if decision.force_safe_gpu:
             if sys.stderr is not None:
                 sys.stderr.write(
-                    f"[Arcanum CrashGuard] Crash natif détecté (code {rc}) sur "
-                    f"{decision.disabled_host} — relance automatique sans WebGL pour ce site.\n"
+                    f"[Arcanum CrashGuard] Crash natif détecté (code {rc}) — "
+                    "relance automatique avec le mode GPU de compatibilité.\n"
                 )
-            current_args.append(f"--recovered-host={decision.disabled_host}")
-        elif decision.force_global_disable_webgl:
-            if sys.stderr is not None:
-                sys.stderr.write(
-                    f"[Arcanum CrashGuard] Crash natif répété (code {rc}) — "
-                    "relance automatique avec WebGL désactivé globalement.\n"
-                )
-            if "--disable-webgl" not in current_args:
-                current_args.append("--disable-webgl")
+            if "--safe-gpu" not in current_args:
+                current_args.append("--safe-gpu")

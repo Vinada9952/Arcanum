@@ -293,6 +293,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Désactive WebGL globalement sans désactiver les autres fonctions GPU.",
     )
+    parser.add_argument("--safe-gpu", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--no-supervisor",
         action="store_true",

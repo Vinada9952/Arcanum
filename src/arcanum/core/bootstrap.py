@@ -62,9 +62,10 @@ def _read_configured_renderer(argv: Sequence[str]) -> str:
 def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     """Configure le backend graphique Qt et les flags Chromium avant tout import PySide6.
 
-    Par défaut : **OpenGL** (accélération GPU fluide 60-144 Hz tout en évitant le bug
-    D3D11 ``Compositor returned null texture`` de Qt 6.12 sous Windows).
-    L'utilisateur peut aussi choisir ``--renderer=software`` (mode sans échec CPU) ou
+    Par défaut, Qt Quick utilise OpenGL. Chromium conserve son backend GPU natif par
+    défaut afin de garder la composition accélérée des pages.
+    ``--safe-gpu`` active le mode de compatibilité utilisé après un crash natif.
+    L'utilisateur peut choisir ``--renderer=software`` (mode sans échec CPU) ou
     ``--renderer=d3d11``, ou modifier le réglage dans Préférences → Apparence.
     """
     if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
@@ -87,6 +88,10 @@ def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     if chosen not in VALID_RENDERERS or chosen == "auto":
         chosen = "opengl"
 
+    safe_gpu_fallback = "--safe-gpu" in raw_args and chosen != "software"
+    if safe_gpu_fallback:
+        chosen = "opengl"
+
     base_flags = [
         "--enable-smooth-scrolling",
         "--enable-quic",
@@ -100,15 +105,11 @@ def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     elif chosen == "opengl":
         os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
         os.environ.setdefault("QT_OPENGL", "desktop")
-        if sys.platform == "win32":
-            # Sous Windows, force ANGLE en OpenGL Desktop (--use-angle=gl) avec
-            # composition tuilée pour éviter la violation d'accès 0xC0000005 du
-            # backend ANGLE D3D11 (Qt6WebEngineCore.dll +0x00c65440,
-            # rx::InputLayoutCache::getInputLayout) tout en préservant WebGL 1 & 2
-            # accélérés par le GPU (GitHub Globe, Onshape WebGL 2, etc.).
-            chromium_flags = [*base_flags, "--use-angle=gl", "--disable-gpu-compositing"]
-        else:
-            chromium_flags = base_flags
+        chromium_flags = (
+            [*base_flags, "--use-angle=gl", "--disable-gpu-compositing"]
+            if safe_gpu_fallback
+            else base_flags
+        )
     else:  # d3d11
         os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         chromium_flags = base_flags

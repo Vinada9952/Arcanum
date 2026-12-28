@@ -19,6 +19,7 @@ from arcanum.core.bootstrap import configure_qt_environment  # noqa: E402
 from arcanum.core.crash_guard import (  # noqa: E402
     CrashJournal,
     analyze_crash_and_plan_recovery,
+    build_worker_command,
     extract_recoverable_host,
     is_host_webgl_disabled,
     normalize_webgl_host,
@@ -27,7 +28,16 @@ from arcanum.core.crash_guard import (  # noqa: E402
 )
 
 
-def test_bootstrap_windows_opengl_uses_angle_gl_flag(monkeypatch) -> None:
+def test_nuitka_worker_relaunches_current_executable(tmp_path: Path, monkeypatch) -> None:
+    executable = tmp_path / "Arcanum.exe"
+    executable.touch()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "missing-python.exe"))
+    monkeypatch.setattr(sys, "argv", [str(executable)])
+
+    assert build_worker_command(["--private"]) == [str(executable), "--private"]
+
+
+def test_bootstrap_windows_opengl_keeps_chromium_gpu_compositing(monkeypatch) -> None:
     monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
     monkeypatch.delenv("QSG_RHI_BACKEND", raising=False)
     monkeypatch.delenv("QT_OPENGL", raising=False)
@@ -39,8 +49,23 @@ def test_bootstrap_windows_opengl_uses_angle_gl_flag(monkeypatch) -> None:
     assert os.environ["QSG_RHI_BACKEND"] == "opengl"
     assert os.environ["QT_OPENGL"] == "desktop"
     flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
+    assert "--use-angle=gl" not in flags
+    assert "--disable-gpu-compositing" not in flags
+
+
+def test_bootstrap_safe_gpu_fallback_keeps_webgl_available(monkeypatch) -> None:
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.delenv("QSG_RHI_BACKEND", raising=False)
+    monkeypatch.delenv("QT_OPENGL", raising=False)
+    monkeypatch.delenv("QTWEBENGINE_CHROMIUM_FLAGS", raising=False)
+
+    chosen = configure_qt_environment(["--renderer=opengl", "--safe-gpu"])
+
+    assert chosen == "opengl"
+    flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
     assert "--use-angle=gl" in flags
     assert "--disable-gpu-compositing" in flags
+    assert "--disable-webgl" not in flags
 
 
 def test_host_normalization_and_matching() -> None:
@@ -120,35 +145,30 @@ def test_tier1_renderer_crash_disables_site_webgl_then_prevents_loop(tmp_path: P
         app.storage.close()
 
 
-def test_tier2_crash_analyzer_disables_host_then_stops_crash_loop(tmp_path: Path) -> None:
+def test_tier2_crash_analyzer_uses_safe_gpu_without_disabling_webgl(tmp_path: Path) -> None:
     journal = CrashJournal(tmp_path)
     journal.mark_session_started()
-    journal.record_navigation("https://github.com/features")
+    journal.record_navigation("https://cad.onshape.com/documents")
 
-    # 1er crash natif 0xC0000005 (-1073741819) -> désactive WebGL pour github.com et relance
     d1 = analyze_crash_and_plan_recovery(tmp_path, -1073741819, now=1000.0)
     assert d1.should_restart is True
-    assert d1.reason == "site_webgl_disabled"
-    assert d1.disabled_host == "github.com"
-    assert d1.force_global_disable_webgl is False
+    assert d1.reason == "safe_gpu_fallback"
+    assert d1.force_safe_gpu is True
+    assert not (tmp_path / "config.json").exists()
 
-    cfg = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert cfg["webgl_disabled_hosts"] == ["github.com"]
+    d2 = analyze_crash_and_plan_recovery(
+        tmp_path, -1073741819, now=1005.0, safe_gpu_active=True
+    )
+    assert d2.should_restart is False
+    assert d2.reason == "safe_gpu_crashed"
 
-    # 2e crash natif 5s plus tard sur le même domaine -> repli global --disable-webgl
-    d2 = analyze_crash_and_plan_recovery(tmp_path, -1073741819, now=1005.0)
-    assert d2.should_restart is True
-    assert d2.reason == "global_webgl_fallback"
-    assert d2.force_global_disable_webgl is True
-
-    # 3e crash natif 10s plus tard -> boucle détectée, arrêt immédiat des relances
     d3 = analyze_crash_and_plan_recovery(tmp_path, -1073741819, now=1010.0)
     assert d3.should_restart is False
     assert d3.reason == "crash_loop_detected"
 
 
 def test_tier2_supervisor_end_to_end_subprocess_recovery(tmp_path: Path, monkeypatch) -> None:
-    """Vérifie de bout en bout qu'un sous-processus qui crashe en 0xC0000005 est relancé sans WebGL."""
+    """Vérifie le repli GPU sans modifier la politique WebGL par site."""
     profile_dir = tmp_path / "profile"
     worker_script = tmp_path / "fake_worker.py"
     runs_log = tmp_path / "runs.jsonl"
@@ -175,7 +195,7 @@ journal = CrashJournal(data_dir)
 journal.mark_session_started()
 journal.record_navigation("https://github.com/")
 
-if "github.com" not in disabled:
+if "--safe-gpu" not in argv:
     # Simuler la terminaison native brutale 0xC0000005 (-1073741819)
     os._exit(-1073741819)
 
@@ -199,5 +219,5 @@ raise SystemExit(0)
     ]
     assert len(records) == 2
     assert records[0]["disabled"] == []
-    assert records[1]["disabled"] == ["github.com"]
-    assert "--recovered-host=github.com" in records[1]["argv"]
+    assert records[1]["disabled"] == []
+    assert "--safe-gpu" in records[1]["argv"]

@@ -1,1 +1,1 @@
-.venv\Scripts\python.exe run_arcanum.py --data-dir .\.arcanum-dev-profile --debug
+.venv\Scripts\python.exe run_arcanum.py  --data-dir .\.arcanum-dev-profile --debug
