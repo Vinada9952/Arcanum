@@ -1,0 +1,22 @@
+{
+  "id": "emerald_dark",
+  "name": "Arcanum Emerald",
+  "author": "Arcanum",
+  "is_dark": true,
+  "colors": {
+    "bg_primary": "#0C1412",
+    "bg_secondary": "#121E1B",
+    "bg_elevated": "#1A2B26",
+    "bg_hover": "#233933",
+    "border": "#264038",
+    "text_primary": "#E6F4F0",
+    "text_secondary": "#8FB3A8",
+    "accent": "#10B981",
+    "accent_hover": "#34D399",
+    "accent_text": "#062019",
+    "success": "#34D399",
+    "warning": "#FBBF24",
+    "danger": "#F87171",
+    "private_accent": "#C084FC"
+  }
+}

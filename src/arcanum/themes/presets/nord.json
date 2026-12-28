@@ -1,0 +1,22 @@
+{
+  "id": "nord",
+  "name": "Nord Arctic",
+  "author": "Arcanum",
+  "is_dark": true,
+  "colors": {
+    "bg_primary": "#2E3440",
+    "bg_secondary": "#3B4252",
+    "bg_elevated": "#434C5E",
+    "bg_hover": "#4C566A",
+    "border": "#4C566A",
+    "text_primary": "#ECEFF4",
+    "text_secondary": "#D8DEE9",
+    "accent": "#88C0D0",
+    "accent_hover": "#8FBCBB",
+    "accent_text": "#1E222A",
+    "success": "#A3BE8C",
+    "warning": "#EBCB8B",
+    "danger": "#BF616A",
+    "private_accent": "#B48EAD"
+  }
+}

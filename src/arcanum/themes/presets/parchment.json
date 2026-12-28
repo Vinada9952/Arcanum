@@ -1,0 +1,22 @@
+{
+  "id": "parchment",
+  "name": "Parchment Light",
+  "author": "Arcanum",
+  "is_dark": false,
+  "colors": {
+    "bg_primary": "#F7F8FA",
+    "bg_secondary": "#FFFFFF",
+    "bg_elevated": "#EEF0F5",
+    "bg_hover": "#E2E6EF",
+    "border": "#D4D9E4",
+    "text_primary": "#141824",
+    "text_secondary": "#5B6478",
+    "accent": "#4F46E5",
+    "accent_hover": "#4338CA",
+    "accent_text": "#FFFFFF",
+    "success": "#059669",
+    "warning": "#D97706",
+    "danger": "#DC2626",
+    "private_accent": "#7C3AED"
+  }
+}

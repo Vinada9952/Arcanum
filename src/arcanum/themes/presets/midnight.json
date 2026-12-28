@@ -1,0 +1,22 @@
+{
+  "id": "midnight",
+  "name": "Midnight Obsidian",
+  "author": "Arcanum",
+  "is_dark": true,
+  "colors": {
+    "bg_primary": "#0F1117",
+    "bg_secondary": "#161923",
+    "bg_elevated": "#1E2230",
+    "bg_hover": "#262B3D",
+    "border": "#2A3042",
+    "text_primary": "#E8ECF4",
+    "text_secondary": "#94A0B8",
+    "accent": "#6366F1",
+    "accent_hover": "#818CF8",
+    "accent_text": "#FFFFFF",
+    "success": "#10B981",
+    "warning": "#F59E0B",
+    "danger": "#EF4444",
+    "private_accent": "#A855F7"
+  }
+}

@@ -1,0 +1,170 @@
+"""Tests d'intégration UI headless (QT_QPA_PLATFORM=offscreen) pour Arcanum."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
+
+from arcanum.app import ArcanumApplication
+from arcanum.ui.extensions_dialog import ExtensionsDialog
+from arcanum.ui.internal_pages import (
+    render_about_html,
+    render_bookmarks_html,
+    render_history_html,
+    render_newtab_html,
+)
+from arcanum.ui.settings_dialog import SettingsDialog
+
+
+def test_internal_pages_render_valid_html(tmp_path: Path) -> None:
+    app = ArcanumApplication(data_dir=tmp_path)
+    theme = app.theme_manager.get_theme("midnight")
+
+    app.storage.add_history("https://example.org", "Example")
+    app.storage.add_bookmark("https://python.org", "Python")
+
+    newtab_html = render_newtab_html(theme, app.config_manager, app.storage, app.blocker)
+    history_html = render_history_html(theme, app.storage)
+    bookmarks_html = render_bookmarks_html(theme, app.storage)
+    about_html = render_about_html(theme, app.config_manager, app.blocker)
+
+    assert "Arcanum" in newtab_html
+    assert "DuckDuckGo" in newtab_html
+    assert "https://example.org" in history_html
+    assert "https://python.org" in bookmarks_html
+    assert "Qt 6 WebEngine" in about_html
+
+    app.storage.close()
+
+
+def test_main_window_tabs_shield_and_settings_smoke(tmp_path: Path) -> None:
+    app = ArcanumApplication(data_dir=tmp_path)
+    win = app.create_window(is_private=False, initial_urls=["arcanum://newtab"])
+
+    try:
+        assert win.tab_manager.count() == 1
+        assert win.tab_manager.tab_position == "top"
+
+        # Ajout, bascule, épinglage, mute, duplication
+        win.open_new_tab("arcanum://about")
+        assert win.tab_manager.count() == 2
+
+        win.tab_manager.toggle_pin_tab(0)
+        assert win.tab_manager.view_at(0).pinned is True
+
+        win.tab_manager.toggle_mute_tab(1)
+        assert win.tab_manager.view_at(1).is_muted() is True
+
+        # Bascule onglets verticaux <-> horizontaux
+        win.toggle_tab_layout()
+        assert win.tab_manager.tab_position == "left"
+        assert app.config_manager.config.tab_position == "left"
+
+        # Panneau latéral & barre de recherche
+        win.toggle_sidebar()
+        assert win.sidebar.isVisible() is True
+        win.find_bar.open_bar()
+        assert win.find_bar.isVisible() is True
+        win.find_bar.close_bar()
+        assert win.find_bar.isVisible() is False
+
+        # Arcanum Shield global & liste blanche
+        win.toggle_shield_global()
+        assert app.blocker.enabled is False
+        win.toggle_shield_global()
+        assert app.blocker.enabled is True
+        win.toggle_shield_for_site("example.com")
+        assert app.blocker.is_site_allowed("example.com") is True
+
+        # Fenêtre de préférences instanciable proprement
+        dlg = SettingsDialog(
+            app.config_manager,
+            app.theme_manager,
+            app.storage,
+            app.blocker,
+            win.plugin_manager,
+            parent=win,
+        )
+        assert dlg.tabs.count() == 6
+        dlg.close()
+
+        # Gestionnaire d'extensions + injection scripts YouTube Shield
+        ext_dlg = ExtensionsDialog(
+            app.extension_manager,
+            win.plugin_manager,
+            app.config_manager,
+            parent=win,
+        )
+        ext_dlg.close()
+        script_names = {s.name() for s in win.profile.scripts().toList()}
+        assert "arcanum_shield_youtube" in script_names
+        assert "arcanum_shield_cosmetic" in script_names
+        assert "arcanum_smooth_scroll" in script_names
+        assert win.nav_bar.reset_cookies_btn is not None
+        assert win.nav_bar.scraper_btn is not None
+        removed, kept = win.cookie_manager.clear_except(["github.com"])
+        assert removed >= 0 and kept >= 0
+
+        # Vérifier l'interception directe de arcanum://search sans redirection cross-scheme
+        from PySide6.QtCore import QUrl
+        from PySide6.QtWebEngineCore import QWebEnginePage
+
+        view = win.current_view()
+        assert view is not None
+        accepted = view.page().acceptNavigationRequest(
+            QUrl("arcanum://search?q=arcanum+browser"),
+            QWebEnginePage.NavigationType.NavigationTypeFormSubmitted,
+            True,
+        )
+        assert accepted is False
+        app.qt_app.processEvents()
+        assert view.page().requestedUrl().toString() == "https://duckduckgo.com/?q=arcanum+browser"
+
+        # Vérifier qu'un clic depuis arcanum://newtab vers https://github.com passe par view.load()
+        win.tab_manager.set_current_index(0)
+        newtab_view = win.current_view()
+        assert newtab_view is not None
+        newtab_view.setUrl(QUrl("arcanum://newtab"))
+        app.qt_app.processEvents()
+        if newtab_view.url().scheme() == "arcanum":
+            link_accepted = newtab_view.page().acceptNavigationRequest(
+                QUrl("https://github.com"),
+                QWebEnginePage.NavigationType.NavigationTypeLinkClicked,
+                True,
+            )
+            assert link_accepted is False
+            app.qt_app.processEvents()
+            assert newtab_view.page().requestedUrl().toString().rstrip("/") == "https://github.com"
+
+        # Vérifier le chargement différé (lazy tab) et le User-Agent nettoyé
+        assert "QtWebEngine/" not in win.profile.httpUserAgent()
+        lazy_view = win.tab_manager.add_tab(
+            "https://example.org/deferred",
+            switch=False,
+            lazy=True,
+            initial_title="Onglet différé",
+        )
+        assert lazy_view.pending_url == "https://example.org/deferred"
+        assert lazy_view.url().toString() == ""
+        win.tab_manager.set_current_index(win.tab_manager.count() - 1)
+        assert lazy_view.pending_url == ""
+        assert lazy_view.page().requestedUrl().toString() == "https://example.org/deferred"
+        win.tab_manager.close_tab(win.tab_manager.count() - 1)
+
+        # Fenêtre privée isolée
+        private_win = app.create_window(is_private=True, initial_urls=["arcanum://newtab"])
+        assert private_win.is_private is True
+        assert private_win.profile.isOffTheRecord() is True
+        private_win.close()
+
+        # Fermeture sauvegarde la session
+        win.close()
+        saved_session = app.storage.load_session()
+        assert len(saved_session) == 2
+        assert saved_session[0].pinned is True
+    finally:
+        app.storage.close()
