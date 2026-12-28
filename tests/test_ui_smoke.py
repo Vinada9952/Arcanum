@@ -9,7 +9,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
 
-from arcanum.app import ArcanumApplication
+from PySide6.QtCore import QEventLoop, QTimer, QUrl
+
+from arcanum.app import ArcanumApplication, parse_args
 from arcanum.ui.extensions_dialog import ExtensionsDialog
 from arcanum.ui.internal_pages import (
     render_about_html,
@@ -18,6 +20,62 @@ from arcanum.ui.internal_pages import (
     render_newtab_html,
 )
 from arcanum.ui.settings_dialog import SettingsDialog
+
+
+def test_new_tab_focuses_its_search_input(tmp_path: Path) -> None:
+    app = ArcanumApplication(data_dir=tmp_path)
+    win = app.create_window(initial_urls=["about:blank"])
+    view = win.current_view()
+    assert view is not None
+
+    loop = QEventLoop()
+    focused_element: list[str] = []
+
+    def inspect_focus(ok: bool) -> None:
+        if not ok:
+            loop.quit()
+            return
+        QTimer.singleShot(
+            50,
+            lambda: view.page().runJavaScript(
+                "document.activeElement?.name || ''",
+                0,
+                lambda name: (focused_element.append(name), loop.quit()),
+            ),
+        )
+
+    view.loadFinished.connect(inspect_focus)
+    view.setUrl(QUrl("arcanum://newtab"))
+    QTimer.singleShot(5000, loop.quit)
+    loop.exec()
+
+    try:
+        assert focused_element == ["q"]
+    finally:
+        win.close()
+        app.media_server.stop()
+        app.storage.close()
+
+
+def test_disable_webgl_cli_option_preserves_other_gpu_features(tmp_path: Path) -> None:
+    args = parse_args(["--disable-webgl"])
+    app = ArcanumApplication(data_dir=tmp_path, webgl_enabled=not args.disable_webgl)
+    win = app.create_window(initial_urls=["about:blank"])
+
+    try:
+        view = win.current_view()
+        assert view is not None
+        settings = view.page().settings()
+        from PySide6.QtWebEngineCore import QWebEngineSettings
+
+        assert not settings.testAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled)
+        assert settings.testAttribute(
+            QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled
+        )
+    finally:
+        win.close()
+        app.media_server.stop()
+        app.storage.close()
 
 
 def test_internal_pages_render_valid_html(tmp_path: Path) -> None:

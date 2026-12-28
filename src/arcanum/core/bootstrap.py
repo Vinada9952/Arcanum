@@ -27,7 +27,8 @@ def _extract_cli_value(argv: Sequence[str], flag: str) -> str | None:
     return None
 
 
-def _default_config_dir(argv: Sequence[str]) -> Path:
+def default_config_dir(argv: Sequence[str]) -> Path:
+    """Résout le dossier de profil Arcanum à partir des arguments CLI ou de l'OS."""
     cli_dir = _extract_cli_value(argv, "--data-dir")
     if cli_dir:
         return Path(cli_dir).expanduser().resolve()
@@ -47,7 +48,7 @@ def _default_config_dir(argv: Sequence[str]) -> Path:
 def _read_configured_renderer(argv: Sequence[str]) -> str:
     """Lit ``render_backend`` depuis ``config.json`` sans dépendre de PySide6."""
     try:
-        cfg_path = _default_config_dir(argv) / "config.json"
+        cfg_path = default_config_dir(argv) / "config.json"
         if not cfg_path.is_file():
             return ""
         data = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -99,7 +100,15 @@ def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     elif chosen == "opengl":
         os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
         os.environ.setdefault("QT_OPENGL", "desktop")
-        chromium_flags = base_flags
+        if sys.platform == "win32":
+            # Sous Windows, force ANGLE en OpenGL Desktop (--use-angle=gl) avec
+            # composition tuilée pour éviter la violation d'accès 0xC0000005 du
+            # backend ANGLE D3D11 (Qt6WebEngineCore.dll +0x00c65440,
+            # rx::InputLayoutCache::getInputLayout) tout en préservant WebGL 1 & 2
+            # accélérés par le GPU (GitHub Globe, Onshape WebGL 2, etc.).
+            chromium_flags = [*base_flags, "--use-angle=gl", "--disable-gpu-compositing"]
+        else:
+            chromium_flags = base_flags
     else:  # d3d11
         os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         chromium_flags = base_flags

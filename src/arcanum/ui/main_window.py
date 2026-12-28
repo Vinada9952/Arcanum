@@ -25,6 +25,13 @@ from PySide6.QtWidgets import (
 
 from arcanum import APP_NAME
 from arcanum.core.config import ConfigManager
+from arcanum.core.crash_guard import (
+    CrashJournal,
+    extract_recoverable_host,
+    is_host_webgl_disabled,
+    normalize_webgl_host,
+    sanitize_webgl_disabled_hosts,
+)
 from arcanum.core.events import Event, EventBus
 from arcanum.core.shortcuts import SHORTCUT_MAP
 from arcanum.core.storage import SessionTab, StorageManager
@@ -76,6 +83,9 @@ class MainWindow(QMainWindow):
         on_sync_scripts: Callable[[], None] | None = None,
         get_workspace_profile: Callable[[str], QWebEngineProfile] | None = None,
         initial_urls: list[str] | None = None,
+        webgl_enabled: bool = True,
+        crash_journal: CrashJournal | None = None,
+        recovered_host: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -90,6 +100,10 @@ class MainWindow(QMainWindow):
         self.extension_manager = extension_manager
         self.event_bus = event_bus
         self.is_private = is_private
+        self.webgl_enabled = webgl_enabled
+        self._crash_journal = crash_journal
+        self._recovered_host = recovered_host
+        self._renderer_recovery_attempts: dict[str, int] = {}
         self._on_new_window = on_new_window
         self._on_sync_scripts = on_sync_scripts
 
@@ -112,6 +126,12 @@ class MainWindow(QMainWindow):
         self._stats_flush_timer.setInterval(3000)
         self._stats_flush_timer.timeout.connect(self._flush_privacy_stats)
         self._stats_flush_timer.start()
+
+        # Sauvegarde anticipée de session avant l'exécution WebGL des pages externes
+        self._session_snapshot_timer = QTimer(self)
+        self._session_snapshot_timer.setSingleShot(True)
+        self._session_snapshot_timer.setInterval(250)
+        self._session_snapshot_timer.timeout.connect(self._persist_session_snapshot)
 
         self.setWindowTitle(f"{APP_NAME} — Navigation Privée" if is_private else APP_NAME)
         self.resize(1320, 840)
@@ -136,6 +156,11 @@ class MainWindow(QMainWindow):
 
         # Ouverture des onglets initiaux ou restauration de session multi-espaces
         self._open_initial_tabs(initial_urls)
+        if self._recovered_host:
+            self.statusBar().showMessage(
+                f"Récupération automatique après crash : WebGL désactivé pour {self._recovered_host}.",
+                8000,
+            )
 
     # ------------------------------------------------------------------ #
     # Propriétés dynamiques liées à l'espace actif                        #
@@ -221,6 +246,8 @@ class MainWindow(QMainWindow):
             default_zoom=cfg.default_zoom,
             javascript_enabled=cfg.javascript_enabled,
             smooth_scrolling=cfg.smooth_scrolling,
+            webgl_enabled=self.webgl_enabled,
+            webgl_policy=self.is_webgl_allowed_for_url,
             tab_position=cfg.tab_position,
             on_new_tab_url=lambda: self.config_manager.config.homepage,
             parent=self.workspace_stack,
@@ -325,6 +352,8 @@ class MainWindow(QMainWindow):
             central,
             popup_factory=lambda _wt: self.open_new_tab(""),
             panel_width=cfg.panel_width,
+            webgl_enabled=self.webgl_enabled,
+            webgl_policy=self.is_webgl_allowed_for_url,
         )
         self._panel_escape = QShortcut(QKeySequence("Esc"), self)
         self._panel_escape.setEnabled(False)
@@ -697,7 +726,92 @@ class MainWindow(QMainWindow):
         view.internal_search_requested.connect(
             lambda query, v=view: self._navigate_view_from_query(v, query)
         )
+        view.main_navigation_starting.connect(self._on_view_main_navigation_starting)
+        view.renderer_crashed.connect(self._on_view_renderer_crashed)
+        view.toggle_site_webgl_requested.connect(self.toggle_webgl_for_host)
         view.page().findTextFinished.connect(self._on_find_result)
+
+    def is_webgl_allowed_for_url(self, url_str: str) -> bool:
+        """Détermine si WebGL doit être activé pour ``url_str`` selon la politique par site."""
+        if not self.webgl_enabled:
+            return False
+        return not is_host_webgl_disabled(
+            url_str,
+            self.config_manager.config.webgl_disabled_hosts,
+        )
+
+    def toggle_webgl_for_host(self, host: str) -> None:
+        """Active ou désactive WebGL pour un domaine donné et recharge les onglets concernés."""
+        norm = normalize_webgl_host(host)
+        if not norm:
+            return
+        current = list(self.config_manager.config.webgl_disabled_hosts)
+        if is_host_webgl_disabled(norm, current):
+            updated = [
+                h for h in current if not (norm == h or norm.endswith(f".{h}") or h == norm)
+            ]
+            enabled_now = True
+        else:
+            updated = sanitize_webgl_disabled_hosts([*current, norm])
+            enabled_now = False
+        self.config_manager.set("webgl_disabled_hosts", updated)
+        for v in self._all_web_views():
+            v_url = v.url().toString()
+            v.apply_webgl_policy_for_url(v_url)
+            if extract_recoverable_host(v_url) == norm:
+                v.reload()
+        state_txt = "réactivé" if enabled_now else "désactivé"
+        self.statusBar().showMessage(f"WebGL {state_txt} pour {norm}.", 4500)
+
+    def _all_web_views(self) -> list[ArcanumWebView]:
+        views: list[ArcanumWebView] = []
+        for tm in self._workspace_tab_managers.values():
+            views.extend(tm.views())
+        if hasattr(self, "web_panel"):
+            views.extend(self.web_panel.views())
+        return views
+
+    def _on_view_main_navigation_starting(self, _view: ArcanumWebView, url_str: str) -> None:
+        if not self.is_private and self._crash_journal is not None:
+            self._crash_journal.record_navigation(url_str)
+        if not self.is_private and extract_recoverable_host(url_str):
+            self._persist_session_snapshot()
+
+    def _on_view_renderer_crashed(
+        self,
+        view: ArcanumWebView,
+        _status: object,
+        _exit_code: int,
+    ) -> None:
+        """Récupère automatiquement un onglet dont le processus renderer Chromium a planté."""
+        failed_url = view.last_navigated_url()
+        host = extract_recoverable_host(failed_url)
+        already_disabled = bool(
+            host and is_host_webgl_disabled(host, self.config_manager.config.webgl_disabled_hosts)
+        )
+        attempts = self._renderer_recovery_attempts.get(host or failed_url, 0)
+
+        if host and self.webgl_enabled and not already_disabled and attempts == 0:
+            self._renderer_recovery_attempts[host] = 1
+            updated = sanitize_webgl_disabled_hosts(
+                [*self.config_manager.config.webgl_disabled_hosts, host]
+            )
+            self.config_manager.set("webgl_disabled_hosts", updated)
+            view.apply_webgl_policy_for_url(failed_url)
+            self.statusBar().showMessage(
+                f"Crash détecté sur {host} — rechargement automatique sans WebGL.",
+                6000,
+            )
+            QTimer.singleShot(120, lambda v=view, u=failed_url: v.load(QUrl(u)))
+            return
+
+        self._renderer_recovery_attempts[host or failed_url] = attempts + 1
+        view.show_crash_recovery_fallback(failed_url)
+        label = host or failed_url or "cet onglet"
+        self.statusBar().showMessage(
+            f"Plantages répétés sur {label} — rechargement automatique suspendu.",
+            6000,
+        )
 
     def current_view(self) -> ArcanumWebView | None:
         """Vue web active dans la fenêtre."""
@@ -728,6 +842,10 @@ class MainWindow(QMainWindow):
     def _on_view_url_changed(self, view: ArcanumWebView, qurl: QUrl) -> None:
         url = qurl.toString()
         if view is self.current_view():
+            if not self.is_private and self._crash_journal is not None:
+                self._crash_journal.record_navigation(url)
+            if not self.is_private:
+                self._session_snapshot_timer.start()
             self.nav_bar.set_url(url)
             self.nav_bar.set_navigation_state(
                 can_back=view.history().canGoBack(),
@@ -754,6 +872,9 @@ class MainWindow(QMainWindow):
     def _on_view_load_finished(self, view: ArcanumWebView, ok: bool) -> None:
         url = view.url().toString()
         title = view.title()
+        if ok and view.url().scheme() == "arcanum" and view.url().host() == "newtab":
+            QTimer.singleShot(0, lambda v=view: self._focus_newtab_search(v))
+
         if not self.is_private and ok and url and not url.startswith("arcanum://"):
             self.storage.add_history(url, title)
             if self.sidebar.isVisible():
@@ -768,6 +889,15 @@ class MainWindow(QMainWindow):
             )
             self.plugin_manager.notify_page_loaded(url, ok)
             self.event_bus.emit(Event.PAGE_LOADED, url=url, ok=ok)
+
+    def _focus_newtab_search(self, view: ArcanumWebView) -> None:
+        if view is not self.current_view():
+            return
+        view.setFocus()
+        view.page().runJavaScript(
+            "document.querySelector('.search-box input')?.focus()",
+            0,
+        )
 
     def _on_link_hovered(self, url: str) -> None:
         if url:
@@ -789,10 +919,7 @@ class MainWindow(QMainWindow):
     def open_new_tab(self, url: str | None = None, *, switch: bool = True) -> ArcanumWebView:
         """Ouvre un nouvel onglet sur ``url`` (ou la page d'accueil configurée)."""
         target = url if url is not None else self.config_manager.config.homepage
-        view = self.tab_manager.add_tab(target, switch=switch)
-        if target == "arcanum://newtab" and switch:
-            self.nav_bar.focus_omnibox()
-        return view
+        return self.tab_manager.add_tab(target, switch=switch)
 
     def close_current_tab(self) -> None:
         """Ferme l'onglet actif."""
@@ -1390,6 +1517,8 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         self._sync_profile_scripts()
         self._sync_shield_ui()
+        for v in self._all_web_views():
+            v.apply_webgl_policy_for_url(v.url().toString())
         # Rafra\u00eechir les pages Arcanum ouvertes (nouveau fond d'\u00e9cran, etc.)
         for tm in self._workspace_tab_managers.values():
             for page_view in tm.views():
@@ -1410,8 +1539,25 @@ class MainWindow(QMainWindow):
         if self._on_new_window is not None:
             self._on_new_window(private)
 
+    def _persist_session_snapshot(self) -> None:
+        """Enregistre immédiatement l'état des onglets/espaces pour survivre à un crash natif."""
+        if self.is_private or not self.config_manager.config.restore_session:
+            return
+        all_tabs: list[SessionTab] = []
+        for ws in self._workspaces:
+            tm = self._workspace_tab_managers.get(ws.id)
+            if tm is not None:
+                all_tabs.extend(
+                    tm.export_session(
+                        start_position=len(all_tabs),
+                        is_active_workspace=(ws.id == self._active_workspace_id),
+                    )
+                )
+        self.storage.save_session(all_tabs)
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt API)
         """Sauvegarde la session (tous espaces & îlots), vide les stats et décharge les plugins."""
+        self._session_snapshot_timer.stop()
         self._stats_flush_timer.stop()
         self._flush_privacy_stats()
         for inter in self._connected_interceptors:
@@ -1421,17 +1567,6 @@ class MainWindow(QMainWindow):
                 inter.media_stream_detected.disconnect(self._on_media_stream_detected_ui)
             except (RuntimeError, TypeError):
                 pass
-        if not self.is_private and self.config_manager.config.restore_session:
-            all_tabs: list[SessionTab] = []
-            for ws in self._workspaces:
-                tm = self._workspace_tab_managers.get(ws.id)
-                if tm is not None:
-                    all_tabs.extend(
-                        tm.export_session(
-                            start_position=len(all_tabs),
-                            is_active_workspace=(ws.id == self._active_workspace_id),
-                        )
-                    )
-            self.storage.save_session(all_tabs)
+        self._persist_session_snapshot()
         self.plugin_manager.shutdown()
         super().closeEvent(event)

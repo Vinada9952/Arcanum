@@ -23,6 +23,11 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from arcanum import APP_NAME, APP_ORG, APP_VERSION  # noqa: E402
 from arcanum.core.config import ConfigManager  # noqa: E402
+from arcanum.core.crash_guard import (  # noqa: E402
+    CrashJournal,
+    run_supervisor_loop,
+    should_supervise_process,
+)
 from arcanum.core.events import EventBus  # noqa: E402
 from arcanum.core.paths import package_resource_path  # noqa: E402
 from arcanum.core.storage import StorageManager  # noqa: E402
@@ -53,6 +58,8 @@ class ArcanumApplication:
         *,
         data_dir: Path | None = None,
         qt_app: QApplication | None = None,
+        webgl_enabled: bool = True,
+        recovered_host: str = "",
     ) -> None:
         # Requis par Qt WebEngine avant la création de QApplication
         if QApplication.instance() is None:
@@ -69,6 +76,8 @@ class ArcanumApplication:
         self.qt_app.setApplicationName(APP_NAME)
         self.qt_app.setOrganizationName(APP_ORG)
         self.qt_app.setApplicationVersion(APP_VERSION)
+        self.webgl_enabled = webgl_enabled
+        self.recovered_host = recovered_host
 
         # Appliquer l'icône d'application si présente (mode source ou exécutable compilé)
         for icon_candidate in (
@@ -81,6 +90,7 @@ class ArcanumApplication:
 
         self.event_bus = EventBus()
         self.config_manager = ConfigManager(data_dir=data_dir, event_bus=self.event_bus)
+        self.crash_journal = CrashJournal(self.config_manager.data_dir)
         self.storage = StorageManager(self.config_manager.data_dir / "arcanum.db")
         self.theme_manager = ThemeManager(user_themes_dir=self.config_manager.data_dir / "themes")
 
@@ -223,6 +233,9 @@ class ArcanumApplication:
             on_sync_scripts=self.sync_all_profile_scripts,
             get_workspace_profile=workspace_provider,
             initial_urls=initial_urls,
+            webgl_enabled=self.webgl_enabled,
+            crash_journal=self.crash_journal,
+            recovered_host=self.recovered_host,
         )
         self.windows.append(window)
         window.destroyed.connect(
@@ -233,8 +246,10 @@ class ArcanumApplication:
 
     def run(self, *, is_private: bool = False, initial_urls: list[str] | None = None) -> int:
         """Ouvre la première fenêtre et lance la boucle d'événements Qt."""
+        self.crash_journal.mark_session_started(initial_urls)
         self.create_window(is_private=is_private, initial_urls=initial_urls)
         exit_code = self.qt_app.exec()
+        self.crash_journal.mark_clean_exit()
         self.media_server.stop()
         self.storage.close()
         return exit_code
@@ -266,12 +281,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--renderer",
         choices=VALID_RENDERERS,
         default="auto",
-        help="Backend graphique Qt/Chromium (défaut : software sous Windows, opengl ailleurs).",
+        help="Backend graphique Qt/Chromium (défaut : opengl accéléré).",
     )
     parser.add_argument(
         "--disable-gpu",
         action="store_true",
         help="Alias pour --renderer=software.",
+    )
+    parser.add_argument(
+        "--disable-webgl",
+        action="store_true",
+        help="Désactive WebGL globalement sans désactiver les autres fonctions GPU.",
+    )
+    parser.add_argument(
+        "--no-supervisor",
+        action="store_true",
+        help="Exécute Arcanum sans superviseur de relance automatique anti-crash.",
+    )
+    parser.add_argument(
+        "--recovered-host",
+        default="",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--debug",
@@ -288,6 +318,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     """Point d'entrée CLI ``arcanum`` / ``python -m arcanum``."""
+    if argv is None and should_supervise_process(sys.argv[1:]):
+        return run_supervisor_loop(sys.argv[1:])
+
     args = parse_args(argv)
     if args.debug and sys.stderr is not None:
         faulthandler.enable()
@@ -296,7 +329,11 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s [%(name)s] %(message)s",
     )
 
-    app = ArcanumApplication(data_dir=args.data_dir)
+    app = ArcanumApplication(
+        data_dir=args.data_dir,
+        webgl_enabled=not args.disable_webgl,
+        recovered_host=args.recovered_host,
+    )
     cfg = app.config_manager.config
     resolved_urls = [
         resolve_omnibox_input(

@@ -86,6 +86,12 @@ python run_arcanum.py --data-dir ./.arcanum-dev-profile
 
 # Afficher les journaux de débogage
 python run_arcanum.py --debug
+
+# Désactiver WebGL globalement tout en gardant les autres fonctions GPU
+python run_arcanum.py --disable-webgl https://github.com
+
+# Lancer sans le superviseur de relance automatique anti-crash
+python run_arcanum.py --no-supervisor
 ```
 
 ---

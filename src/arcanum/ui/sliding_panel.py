@@ -75,11 +75,15 @@ class SlidingWebPanel(QFrame):
         *,
         popup_factory: Callable[[QWebEnginePage.WebWindowType], ArcanumWebView | None],
         panel_width: int = 440,
+        webgl_enabled: bool = True,
+        webgl_policy: Callable[[str], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("SlidingWebPanel")
         self._popup_factory = popup_factory
         self._width = panel_width
+        self._webgl_enabled = webgl_enabled
+        self._webgl_policy = webgl_policy
         self._views: dict[str, ArcanumWebView] = {}
         self._specs: dict[str, PanelSpec] = {}
         self._current_id = ""
@@ -170,7 +174,13 @@ class SlidingWebPanel(QFrame):
         """Affiche (et crée au besoin) la page du panneau avec une animation coulissante."""
         view = self._views.get(spec.id)
         if view is None:
-            view = ArcanumWebView(profile, on_create_window=self._popup_factory, parent=self.stack)
+            view = ArcanumWebView(
+                profile,
+                on_create_window=self._popup_factory,
+                webgl_enabled=self._webgl_enabled,
+                webgl_policy=self._webgl_policy,
+                parent=self.stack,
+            )
             self._views[spec.id] = view
             self.stack.addWidget(view)
             view.load(QUrl(spec.url))
@@ -232,6 +242,9 @@ class SlidingWebPanel(QFrame):
         if self._current_id == panel_id:
             self._current_id = ""
             self.close_panel()
+
+    def views(self) -> list[ArcanumWebView]:
+        return list(self._views.values())
 
     def _current_view(self) -> ArcanumWebView | None:
         return self._views.get(self._current_id)

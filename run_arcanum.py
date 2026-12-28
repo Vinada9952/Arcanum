@@ -16,6 +16,15 @@ for _candidate in (_APP_ROOT, Path(sys.executable).resolve().parent):
     if _cand_str not in sys.path:
         sys.path.append(_cand_str)
 
+# Superviseur léger hors-processus : s'exécute AVANT tout import PySide6 / QtWebEngine
+from arcanum.core.crash_guard import (  # noqa: E402
+    run_supervisor_loop,
+    should_supervise_process,
+)
+
+if __name__ == "__main__" and should_supervise_process(sys.argv[1:]):
+    raise SystemExit(run_supervisor_loop(sys.argv[1:], entry_script=Path(__file__).resolve()))
+
 # Configurer le backend graphique Qt/Chromium AVANT tout import PySide6
 from arcanum.core.bootstrap import configure_qt_environment  # noqa: E402
 

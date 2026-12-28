@@ -73,6 +73,7 @@ class BrowserConfig:
     send_gpc: bool = True
     shield_allowlist: list[str] = field(default_factory=list)
     cookie_keep_sites: list[str] = field(default_factory=list)
+    webgl_disabled_hosts: list[str] = field(default_factory=list)
 
     # Interface & ergonomie
     sidebar_visible: bool = False
@@ -166,6 +167,13 @@ class ConfigManager:
         self.config.panel_width = max(320, min(900, int(self.config.panel_width)))
         self.config.default_zoom = max(0.25, min(5.0, float(self.config.default_zoom)))
         self.config.sidebar_width = max(220, min(600, int(self.config.sidebar_width)))
+        self.config.webgl_disabled_hosts = sorted(
+            {
+                h.strip().lower().removeprefix("www.")
+                for h in (self.config.webgl_disabled_hosts or [])
+                if isinstance(h, str) and h.strip()
+            }
+        )
         if not self.config.download_dir:
             self.config.download_dir = default_downloads_dir()
 

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from arcanum.core.config import ConfigManager
+from arcanum.core.crash_guard import normalize_webgl_host, sanitize_webgl_disabled_hosts
 from arcanum.core.shortcuts import SHORTCUTS
 from arcanum.core.storage import StorageManager
 from arcanum.core.url_utils import SEARCH_ENGINES
@@ -199,6 +200,26 @@ class SettingsDialog(QDialog):
             self.renderer_combo.setCurrentIndex(r_idx)
         form.addRow("Moteur graphique (redémarrage) :", self.renderer_combo)
 
+        webgl_box = QGroupBox("Sites avec WebGL désactivé (récupération anti-crash)", page)
+        wb_layout = QVBoxLayout(webgl_box)
+        self.webgl_disabled_widget = QListWidget(webgl_box)
+        for host in cfg.webgl_disabled_hosts:
+            self.webgl_disabled_widget.addItem(QListWidgetItem(host))
+        wb_layout.addWidget(self.webgl_disabled_widget)
+
+        wb_controls = QHBoxLayout()
+        self.webgl_host_input = QLineEdit(webgl_box)
+        self.webgl_host_input.setPlaceholderText("Ajouter un domaine (ex: github.com)")
+        wb_controls.addWidget(self.webgl_host_input, 1)
+        add_webgl_btn = QPushButton("Ajouter", webgl_box)
+        add_webgl_btn.clicked.connect(self._add_webgl_disabled_host)
+        wb_controls.addWidget(add_webgl_btn)
+        remove_webgl_btn = QPushButton("Réactiver WebGL (retirer)", webgl_box)
+        remove_webgl_btn.clicked.connect(self._remove_webgl_disabled_host)
+        wb_controls.addWidget(remove_webgl_btn)
+        wb_layout.addLayout(wb_controls)
+        form.addRow(webgl_box)
+
         themes_dir = self.config_manager.data_dir / "themes"
         hint = QLabel(
             f"Astuce : ajoutez vos propres thèmes JSON dans :\n{themes_dir}",
@@ -336,6 +357,23 @@ class SettingsDialog(QDialog):
         if row >= 0:
             self.allowlist_widget.takeItem(row)
 
+    def _add_webgl_disabled_host(self) -> None:
+        host = normalize_webgl_host(self.webgl_host_input.text())
+        if not host:
+            return
+        existing = {
+            self.webgl_disabled_widget.item(i).text()
+            for i in range(self.webgl_disabled_widget.count())
+        }
+        if host not in existing:
+            self.webgl_disabled_widget.addItem(QListWidgetItem(host))
+        self.webgl_host_input.clear()
+
+    def _remove_webgl_disabled_host(self) -> None:
+        row = self.webgl_disabled_widget.currentRow()
+        if row >= 0:
+            self.webgl_disabled_widget.takeItem(row)
+
     def _clear_all_data(self) -> None:
         self.storage.clear_history()
         self.clear_browser_data_requested.emit()
@@ -408,6 +446,12 @@ class SettingsDialog(QDialog):
             self.allowlist_widget.item(i).text()
             for i in range(self.allowlist_widget.count())
         ]
+        webgl_disabled_hosts = sanitize_webgl_disabled_hosts(
+            [
+                self.webgl_disabled_widget.item(i).text()
+                for i in range(self.webgl_disabled_widget.count())
+            ]
+        )
         enabled_plugins = [
             pid for pid, cb in self._plugin_checkboxes.items() if cb.isChecked()
         ]
@@ -436,6 +480,7 @@ class SettingsDialog(QDialog):
             send_dnt=self.dnt_cb.isChecked(),
             send_gpc=self.gpc_cb.isChecked(),
             shield_allowlist=allowlist,
+            webgl_disabled_hosts=webgl_disabled_hosts,
             enabled_plugins=enabled_plugins,
         )
         self.settings_applied.emit()

@@ -165,6 +165,8 @@ class TabManager(QWidget):
         default_zoom: float = 1.0,
         javascript_enabled: bool = True,
         smooth_scrolling: bool = True,
+        webgl_enabled: bool = True,
+        webgl_policy: Callable[[str], bool] | None = None,
         tab_position: str = "top",
         on_new_tab_url: Callable[[], str] | None = None,
         parent=None,
@@ -175,6 +177,8 @@ class TabManager(QWidget):
         self.default_zoom = default_zoom
         self.javascript_enabled = javascript_enabled
         self.smooth_scrolling = smooth_scrolling
+        self.webgl_enabled = webgl_enabled
+        self.webgl_policy = webgl_policy
         self._tab_position = tab_position if tab_position in ("top", "left") else "top"
         self._on_new_tab_url = on_new_tab_url or (lambda: "arcanum://newtab")
 
@@ -357,6 +361,8 @@ class TabManager(QWidget):
             default_zoom=self.default_zoom,
             javascript_enabled=self.javascript_enabled,
             smooth_scrolling=self.smooth_scrolling,
+            webgl_enabled=self.webgl_enabled,
+            webgl_policy=self.webgl_policy,
             parent=self.stack,
         )
         view.workspace_id = self.workspace_id
@@ -899,7 +905,12 @@ class TabManager(QWidget):
         active_idx = self.current_index()
         result: list[SessionTab] = []
         for offset, view in enumerate(self._views):
-            url = view.pending_url or view.url().toString() or "arcanum://newtab"
+            url = (
+                view.pending_url
+                or view.in_flight_url
+                or view.url().toString()
+                or "arcanum://newtab"
+            )
             title = view.title() or view.pending_title or url
             grp = self._groups.get(view.group_id) if view.group_id else None
             result.append(
