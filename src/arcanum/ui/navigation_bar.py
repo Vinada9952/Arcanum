@@ -47,6 +47,7 @@ class NavigationBar(QWidget):
     bookmarks_page_requested = Signal()
     downloads_requested = Signal()
     extensions_requested = Signal()
+    password_manager_requested = Signal()
     clear_cookies_requested = Signal()
     page_scraper_requested = Signal()
     video_downloader_requested = Signal()
@@ -366,6 +367,8 @@ class NavigationBar(QWidget):
             ("Préférences (Ctrl+,)", self.settings_requested),
             ("À propos d'Arcanum", self.about_requested),
         ]
+        if not self.is_private:
+            items.insert(7, ("Gestionnaire de mots de passe", self.password_manager_requested))
         for entry in items:
             if entry is None:
                 menu.addSeparator()

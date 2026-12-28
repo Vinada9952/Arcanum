@@ -7,8 +7,8 @@ Architecture à deux niveaux :
 1. **Politique WebGL par domaine** : chaque site est chargé avec WebGL activé
    par défaut, sauf si son domaine figure dans ``webgl_disabled_hosts``.
 2. **Superviseur hors-processus** : si un crash natif termine le processus
-   principal, le superviseur relance Arcanum en mode GPU de compatibilité
-   (ANGLE/OpenGL sans composition GPU), sans changer la politique WebGL par site.
+   principal, le superviseur relance Arcanum en mode ANGLE/OpenGL de compatibilité,
+   sans changer la politique WebGL par site.
 """
 
 from __future__ import annotations
@@ -248,7 +248,7 @@ def analyze_crash_and_plan_recovery(
         return RecoveryDecision(should_restart=False, reason="safe_gpu_crashed")
 
     # Un crash natif ne prouve pas que le site courant est incompatible avec WebGL.
-    # Changer le backend global préserve WebGL pour Onshape et les autres sites.
+    # Le mode de compatibilité préserve WebGL sans réessayer le backend natif.
     return RecoveryDecision(
         should_restart=True,
         reason="safe_gpu_fallback",
@@ -343,7 +343,7 @@ def run_supervisor_loop(
             if sys.stderr is not None:
                 sys.stderr.write(
                     f"[Arcanum CrashGuard] Crash natif détecté (code {rc}) — "
-                    "relance automatique avec le mode GPU de compatibilité.\n"
+                    "relance automatique en mode GPU de compatibilité.\n"
                 )
             if "--safe-gpu" not in current_args:
                 current_args.append("--safe-gpu")

@@ -29,6 +29,7 @@ from arcanum.core.crash_guard import (  # noqa: E402
     should_supervise_process,
 )
 from arcanum.core.events import EventBus  # noqa: E402
+from arcanum.core.password_vault import PasswordVault  # noqa: E402
 from arcanum.core.paths import package_resource_path  # noqa: E402
 from arcanum.core.storage import StorageManager  # noqa: E402
 from arcanum.core.url_utils import INTERNAL_SCHEME, resolve_omnibox_input  # noqa: E402
@@ -42,6 +43,7 @@ from arcanum.privacy.interceptor import ArcanumRequestInterceptor  # noqa: E402
 from arcanum.themes.manager import ThemeManager  # noqa: E402
 from arcanum.ui.internal_pages import ArcanumSchemeHandler, register_arcanum_url_scheme  # noqa: E402
 from arcanum.ui.main_window import MainWindow  # noqa: E402
+from arcanum.ui.password_manager_dialog import unlock_vault_at_startup  # noqa: E402
 from arcanum.ui.smooth_scroll import sync_smooth_scroll_on_profile  # noqa: E402
 
 
@@ -92,6 +94,7 @@ class ArcanumApplication:
         self.config_manager = ConfigManager(data_dir=data_dir, event_bus=self.event_bus)
         self.crash_journal = CrashJournal(self.config_manager.data_dir)
         self.storage = StorageManager(self.config_manager.data_dir / "arcanum.db")
+        self.password_vault = PasswordVault(self.config_manager.data_dir / "passwords.vault")
         self.theme_manager = ThemeManager(user_themes_dir=self.config_manager.data_dir / "themes")
 
         # Charger la liste intégrée + éventuelle liste utilisateur
@@ -234,6 +237,7 @@ class ArcanumApplication:
             get_workspace_profile=workspace_provider,
             initial_urls=initial_urls,
             webgl_enabled=self.webgl_enabled,
+            password_vault=self.password_vault,
             crash_journal=self.crash_journal,
             recovered_host=self.recovered_host,
         )
@@ -247,8 +251,11 @@ class ArcanumApplication:
     def run(self, *, is_private: bool = False, initial_urls: list[str] | None = None) -> int:
         """Ouvre la première fenêtre et lance la boucle d'événements Qt."""
         self.crash_journal.mark_session_started(initial_urls)
+        if not is_private:
+            unlock_vault_at_startup(self.password_vault)
         self.create_window(is_private=is_private, initial_urls=initial_urls)
         exit_code = self.qt_app.exec()
+        self.password_vault.lock()
         self.crash_journal.mark_clean_exit()
         self.media_server.stop()
         self.storage.close()

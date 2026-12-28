@@ -37,7 +37,7 @@ def test_nuitka_worker_relaunches_current_executable(tmp_path: Path, monkeypatch
     assert build_worker_command(["--private"]) == [str(executable), "--private"]
 
 
-def test_bootstrap_windows_opengl_keeps_chromium_gpu_compositing(monkeypatch) -> None:
+def test_bootstrap_windows_opengl_defaults_to_gpu_compatibility(monkeypatch) -> None:
     monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
     monkeypatch.delenv("QSG_RHI_BACKEND", raising=False)
     monkeypatch.delenv("QT_OPENGL", raising=False)
@@ -49,8 +49,9 @@ def test_bootstrap_windows_opengl_keeps_chromium_gpu_compositing(monkeypatch) ->
     assert os.environ["QSG_RHI_BACKEND"] == "opengl"
     assert os.environ["QT_OPENGL"] == "desktop"
     flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
-    assert "--use-angle=gl" not in flags
-    assert "--disable-gpu-compositing" not in flags
+    assert "--use-angle=gl" in flags
+    assert "--disable-gpu-compositing" in flags
+    assert "--disable-webgl" not in flags
 
 
 def test_bootstrap_safe_gpu_fallback_keeps_webgl_available(monkeypatch) -> None:
@@ -58,6 +59,7 @@ def test_bootstrap_safe_gpu_fallback_keeps_webgl_available(monkeypatch) -> None:
     monkeypatch.delenv("QSG_RHI_BACKEND", raising=False)
     monkeypatch.delenv("QT_OPENGL", raising=False)
     monkeypatch.delenv("QTWEBENGINE_CHROMIUM_FLAGS", raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
 
     chosen = configure_qt_environment(["--renderer=opengl", "--safe-gpu"])
 
@@ -65,6 +67,7 @@ def test_bootstrap_safe_gpu_fallback_keeps_webgl_available(monkeypatch) -> None:
     flags = os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
     assert "--use-angle=gl" in flags
     assert "--disable-gpu-compositing" in flags
+    assert "--use-angle=vulkan" not in flags
     assert "--disable-webgl" not in flags
 
 

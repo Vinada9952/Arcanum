@@ -68,6 +68,7 @@ class SlidingWebPanel(QFrame):
     closed = Signal()
     width_changed = Signal(int)
     open_in_tab_requested = Signal(str)
+    view_created = Signal(object)
 
     def __init__(
         self,
@@ -77,6 +78,7 @@ class SlidingWebPanel(QFrame):
         panel_width: int = 440,
         webgl_enabled: bool = True,
         webgl_policy: Callable[[str], bool] | None = None,
+        password_manager_enabled: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("SlidingWebPanel")
@@ -84,6 +86,7 @@ class SlidingWebPanel(QFrame):
         self._width = panel_width
         self._webgl_enabled = webgl_enabled
         self._webgl_policy = webgl_policy
+        self._password_manager_enabled = password_manager_enabled
         self._views: dict[str, ArcanumWebView] = {}
         self._specs: dict[str, PanelSpec] = {}
         self._current_id = ""
@@ -179,10 +182,12 @@ class SlidingWebPanel(QFrame):
                 on_create_window=self._popup_factory,
                 webgl_enabled=self._webgl_enabled,
                 webgl_policy=self._webgl_policy,
+                password_manager_enabled=self._password_manager_enabled,
                 parent=self.stack,
             )
             self._views[spec.id] = view
             self.stack.addWidget(view)
+            self.view_created.emit(view)
             view.load(QUrl(spec.url))
         self._specs[spec.id] = spec
         self.stack.setCurrentWidget(view)

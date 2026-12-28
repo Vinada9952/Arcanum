@@ -10,6 +10,7 @@ os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-gpu")
 
 from PySide6.QtCore import QEventLoop, QTimer, QUrl
+from PySide6.QtWidgets import QMessageBox
 
 from arcanum.app import ArcanumApplication, parse_args
 from arcanum.ui.extensions_dialog import ExtensionsDialog
@@ -20,6 +21,7 @@ from arcanum.ui.internal_pages import (
     render_newtab_html,
 )
 from arcanum.ui.settings_dialog import SettingsDialog
+from arcanum.ui.web_view import ArcanumWebView
 
 
 def test_new_tab_focuses_its_search_input(tmp_path: Path) -> None:
@@ -78,6 +80,161 @@ def test_disable_webgl_cli_option_preserves_other_gpu_features(tmp_path: Path) -
         app.storage.close()
 
 
+def test_password_capture_and_autofill_on_secure_origin(tmp_path: Path) -> None:
+    app = ArcanumApplication(data_dir=tmp_path)
+    view = ArcanumWebView(app.standard_profile, password_manager_enabled=True)
+    view.resize(600, 400)
+    view.show()
+    loop = QEventLoop()
+    submitted: list[tuple[str, str, str]] = []
+    focused: list[str] = []
+    loaded: list[bool] = []
+    values: list[str] = []
+
+    def wait_for_signal() -> None:
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(5000)
+        loop.exec()
+        timer.stop()
+
+    view.loadFinished.connect(lambda ok: (loaded.append(ok), loop.quit()))
+    view.credentials_submitted.connect(
+        lambda origin, username, password: (
+            submitted.append((origin, username, password)),
+            loop.quit(),
+        )
+    )
+    view.password_field_focused.connect(lambda origin: (focused.append(origin), loop.quit()))
+    view.setHtml(
+        """
+        <form onsubmit="event.preventDefault()">
+          <input type="text" name="username">
+          <input type="password" name="password">
+          <button type="submit">Sign in</button>
+        </form>
+        """,
+        QUrl("https://example.com/login"),
+    )
+    wait_for_signal()
+
+    try:
+        assert loaded == [True]
+        assert view.url().toString().startswith("https://example.com")
+        view.page().runJavaScript("document.querySelector('[name=password]').focus()")
+        wait_for_signal()
+        assert focused == ["https://example.com"]
+        view.autofill_credentials("alice", "secret-value")
+        view.page().runJavaScript(
+            "JSON.stringify([document.querySelector('[name=username]').value, "
+            "document.querySelector('[name=password]').value])",
+            0,
+            lambda value: (values.append(value), loop.quit()),
+        )
+        wait_for_signal()
+        assert values == ['["alice","secret-value"]']
+
+        view.page().runJavaScript("document.querySelector('form').requestSubmit()")
+        wait_for_signal()
+        assert submitted == [("https://example.com", "alice", "secret-value")]
+    finally:
+        view.close()
+        app.media_server.stop()
+        app.storage.close()
+
+
+def test_saved_credentials_require_selection_and_windows_hello(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    app = ArcanumApplication(data_dir=tmp_path)
+    app.password_vault.create("master-password")
+    app.password_vault.save("https://example.com", "alice", "secret-value")
+    win = app.create_window(initial_urls=["about:blank"])
+    view = win.current_view()
+    assert view is not None
+    loop = QEventLoop()
+    loaded: list[bool] = []
+    values: list[str] = []
+
+    def wait_for_signal() -> None:
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(5000)
+        loop.exec()
+        timer.stop()
+
+    view.loadFinished.connect(lambda ok: (loaded.append(ok), loop.quit()))
+    view.setHtml(
+        """
+        <form>
+          <input type="text" name="username">
+          <input type="password" name="password">
+        </form>
+        """,
+        QUrl("https://example.com/login"),
+    )
+    wait_for_signal()
+
+    try:
+        assert loaded[-1] is True
+        monkeypatch.setattr(
+            "arcanum.ui.main_window.QInputDialog.getItem",
+            lambda *_args, **_kwargs: ("alice", True),
+        )
+        prompt_answers = [
+            QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        ]
+        prompt_messages: list[str] = []
+
+        def answer_save_prompt(_parent, _title, message, *_args, **_kwargs):
+            prompt_messages.append(message)
+            return prompt_answers.pop(0)
+
+        monkeypatch.setattr(
+            "arcanum.ui.main_window.QMessageBox.question",
+            answer_save_prompt,
+        )
+        win._windows_hello_verifier.request_verification = (
+            lambda _hwnd, _message, callback: callback(True, "")
+        )
+        win._offer_saved_credentials(view, "https://example.com")
+        view.page().runJavaScript(
+            "JSON.stringify([document.querySelector('[name=username]').value, "
+            "document.querySelector('[name=password]').value])",
+            0,
+            lambda value: (values.append(value), loop.quit()),
+        )
+        wait_for_signal()
+        assert values == ['["alice","secret-value"]']
+
+        win._on_credentials_submitted(
+            view, "https://example.com", "alice", "secret-value"
+        )
+        assert prompt_messages == []
+        win._on_credentials_submitted(
+            view, "https://example.com", "alice", "changed-secret"
+        )
+        assert len(prompt_messages) == 1
+        assert app.password_vault.entries_for_origin("https://example.com")[0].password == (
+            "secret-value"
+        )
+        win._on_credentials_submitted(
+            view, "https://example.com", "alice", "changed-secret"
+        )
+        assert len(prompt_messages) == 2
+        assert app.password_vault.entries_for_origin("https://example.com")[0].password == (
+            "changed-secret"
+        )
+    finally:
+        win.close()
+        app.media_server.stop()
+        app.storage.close()
+
+
 def test_internal_pages_render_valid_html(tmp_path: Path) -> None:
     app = ArcanumApplication(data_dir=tmp_path)
     theme = app.theme_manager.get_theme("midnight")
@@ -104,6 +261,7 @@ def test_main_window_tabs_shield_and_settings_smoke(tmp_path: Path) -> None:
     win = app.create_window(is_private=False, initial_urls=["arcanum://newtab"])
 
     try:
+        assert win.current_view().password_manager_enabled is True
         assert win.tab_manager.count() == 1
         assert win.tab_manager.tab_position == "top"
 
@@ -217,6 +375,7 @@ def test_main_window_tabs_shield_and_settings_smoke(tmp_path: Path) -> None:
         private_win = app.create_window(is_private=True, initial_urls=["arcanum://newtab"])
         assert private_win.is_private is True
         assert private_win.profile.isOffTheRecord() is True
+        assert private_win.current_view().password_manager_enabled is False
         private_win.close()
 
         # Fermeture sauvegarde la session

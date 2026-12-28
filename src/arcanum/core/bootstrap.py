@@ -62,9 +62,9 @@ def _read_configured_renderer(argv: Sequence[str]) -> str:
 def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     """Configure le backend graphique Qt et les flags Chromium avant tout import PySide6.
 
-    Par défaut, Qt Quick utilise OpenGL. Chromium conserve son backend GPU natif par
-    défaut afin de garder la composition accélérée des pages.
-    ``--safe-gpu`` active le mode de compatibilité utilisé après un crash natif.
+    Sous Windows, Chromium utilise toujours ANGLE/OpenGL sans composition GPU pour
+    éviter le backend natif instable tout en conservant WebGL.
+    ``--safe-gpu`` force ce mode sur les autres plateformes.
     L'utilisateur peut choisir ``--renderer=software`` (mode sans échec CPU) ou
     ``--renderer=d3d11``, ou modifier le réglage dans Préférences → Apparence.
     """
@@ -88,8 +88,10 @@ def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     if chosen not in VALID_RENDERERS or chosen == "auto":
         chosen = "opengl"
 
-    safe_gpu_fallback = "--safe-gpu" in raw_args and chosen != "software"
-    if safe_gpu_fallback:
+    compatibility_gpu = chosen != "software" and (
+        "--safe-gpu" in raw_args or sys.platform == "win32"
+    )
+    if compatibility_gpu:
         chosen = "opengl"
 
     base_flags = [
@@ -105,11 +107,10 @@ def configure_qt_environment(argv: Sequence[str] | None = None) -> str:
     elif chosen == "opengl":
         os.environ.setdefault("QSG_RHI_BACKEND", "opengl")
         os.environ.setdefault("QT_OPENGL", "desktop")
-        chromium_flags = (
-            [*base_flags, "--use-angle=gl", "--disable-gpu-compositing"]
-            if safe_gpu_fallback
-            else base_flags
-        )
+        if compatibility_gpu:
+            chromium_flags = [*base_flags, "--use-angle=gl", "--disable-gpu-compositing"]
+        else:
+            chromium_flags = base_flags
     else:  # d3d11
         os.environ.setdefault("QSG_RHI_BACKEND", "d3d11")
         chromium_flags = base_flags

@@ -12,9 +12,12 @@ from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEngineFindTextResult, QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -33,10 +36,17 @@ from arcanum.core.crash_guard import (
     sanitize_webgl_disabled_hosts,
 )
 from arcanum.core.events import Event, EventBus
+from arcanum.core.password_vault import (
+    PasswordEntry,
+    PasswordVault,
+    PasswordVaultError,
+    normalize_secure_origin,
+)
 from arcanum.core.shortcuts import SHORTCUT_MAP
 from arcanum.core.storage import SessionTab, StorageManager
 from arcanum.core.url_utils import extract_domain, resolve_omnibox_input
 from arcanum.core.web_panels import PanelSpec
+from arcanum.core.windows_hello import WindowsHelloVerifier
 from arcanum.core.workspaces import WorkspaceSpec, default_workspaces
 from arcanum.extensions.manager import ExtensionManager
 from arcanum.plugins.base import PluginCommand, PluginContext
@@ -53,6 +63,7 @@ from arcanum.ui.extensions_dialog import ExtensionsDialog
 from arcanum.ui.find_bar import FindBar
 from arcanum.ui.navigation_bar import NavigationBar
 from arcanum.ui.page_scraper import PageScraperDialog
+from arcanum.ui.password_manager_dialog import PasswordManagerDialog
 from arcanum.ui.settings_dialog import SettingsDialog
 from arcanum.ui.sidebar import SidebarPanel
 from arcanum.ui.sliding_panel import SlidingWebPanel
@@ -84,6 +95,7 @@ class MainWindow(QMainWindow):
         get_workspace_profile: Callable[[str], QWebEngineProfile] | None = None,
         initial_urls: list[str] | None = None,
         webgl_enabled: bool = True,
+        password_vault: PasswordVault | None = None,
         crash_journal: CrashJournal | None = None,
         recovered_host: str = "",
         parent=None,
@@ -100,6 +112,9 @@ class MainWindow(QMainWindow):
         self.extension_manager = extension_manager
         self.event_bus = event_bus
         self.is_private = is_private
+        self.password_vault = None if is_private else password_vault
+        self._windows_hello_verifier = WindowsHelloVerifier(self)
+        self._password_suggestion_pending: set[int] = set()
         self.webgl_enabled = webgl_enabled
         self._crash_journal = crash_journal
         self._recovered_host = recovered_host
@@ -248,6 +263,7 @@ class MainWindow(QMainWindow):
             smooth_scrolling=cfg.smooth_scrolling,
             webgl_enabled=self.webgl_enabled,
             webgl_policy=self.is_webgl_allowed_for_url,
+            password_manager_enabled=self.password_vault is not None,
             tab_position=cfg.tab_position,
             on_new_tab_url=lambda: self.config_manager.config.homepage,
             parent=self.workspace_stack,
@@ -354,7 +370,9 @@ class MainWindow(QMainWindow):
             panel_width=cfg.panel_width,
             webgl_enabled=self.webgl_enabled,
             webgl_policy=self.is_webgl_allowed_for_url,
+            password_manager_enabled=self.password_vault is not None,
         )
+        self.web_panel.view_created.connect(self._wire_password_manager)
         self._panel_escape = QShortcut(QKeySequence("Esc"), self)
         self._panel_escape.setEnabled(False)
         self._panel_escape.activated.connect(self.close_web_panel)
@@ -393,6 +411,7 @@ class MainWindow(QMainWindow):
         )
         self.nav_bar.downloads_requested.connect(self.show_downloads_panel)
         self.nav_bar.extensions_requested.connect(self.open_extensions)
+        self.nav_bar.password_manager_requested.connect(self.open_password_manager)
         self.nav_bar.clear_cookies_requested.connect(self.open_clear_cookies_dialog)
         self.nav_bar.page_scraper_requested.connect(self.open_page_scraper)
         self.nav_bar.video_downloader_requested.connect(self.open_video_downloader)
@@ -727,9 +746,87 @@ class MainWindow(QMainWindow):
             lambda query, v=view: self._navigate_view_from_query(v, query)
         )
         view.main_navigation_starting.connect(self._on_view_main_navigation_starting)
+        self._wire_password_manager(view)
         view.renderer_crashed.connect(self._on_view_renderer_crashed)
         view.toggle_site_webgl_requested.connect(self.toggle_webgl_for_host)
         view.page().findTextFinished.connect(self._on_find_result)
+
+    def _wire_password_manager(self, view: ArcanumWebView) -> None:
+        if self.password_vault is None:
+            return
+        view.credentials_submitted.connect(
+            lambda origin, username, password, v=view: self._on_credentials_submitted(
+                v, origin, username, password
+            )
+        )
+        view.password_field_focused.connect(
+            lambda origin, v=view: self._offer_saved_credentials(v, origin)
+        )
+
+    def _offer_saved_credentials(self, view: ArcanumWebView, origin: str) -> None:
+        vault = self.password_vault
+        secure_origin = normalize_secure_origin(origin)
+        if (
+            vault is None
+            or not vault.unlocked
+            or not secure_origin
+            or secure_origin != normalize_secure_origin(view.url().toString())
+        ):
+            return
+        entries = vault.entries_for_origin(secure_origin)
+        if not entries:
+            return
+        view_id = id(view)
+        if view_id in self._password_suggestion_pending:
+            return
+        self._password_suggestion_pending.add(view_id)
+        try:
+            username, accepted = QInputDialog.getItem(
+                self,
+                "Identifiants enregistrés",
+                f"Utiliser un mot de passe enregistré pour {secure_origin} ?",
+                [entry.username for entry in entries],
+                0,
+                False,
+            )
+        finally:
+            self._password_suggestion_pending.discard(view_id)
+        if not accepted:
+            return
+        selected = next((entry for entry in entries if entry.username == username), None)
+        if selected is None:
+            return
+        self._password_suggestion_pending.add(view_id)
+        self._windows_hello_verifier.request_verification(
+            int(self.winId()),
+            f"Confirmez votre identité pour remplir les identifiants de {secure_origin}.",
+            lambda verified, message, v=view, entry=selected, org=secure_origin, key=view_id: (
+                self._finish_credential_autofill(v, entry, org, key, verified, message)
+            ),
+        )
+
+    def _finish_credential_autofill(
+        self,
+        view: ArcanumWebView,
+        entry: PasswordEntry,
+        origin: str,
+        view_id: int,
+        verified: bool,
+        message: str,
+    ) -> None:
+        self._password_suggestion_pending.discard(view_id)
+        if not verified:
+            if message:
+                self.statusBar().showMessage(message, 5000)
+            return
+        if (
+            self.password_vault is None
+            or not self.password_vault.unlocked
+            or normalize_secure_origin(view.url().toString()) != origin
+        ):
+            return
+        view.autofill_credentials(entry.username, entry.password)
+        self.statusBar().showMessage("Identifiants remplis après vérification Windows Hello.", 3500)
 
     def is_webgl_allowed_for_url(self, url_str: str) -> bool:
         """Détermine si WebGL doit être activé pour ``url_str`` selon la politique par site."""
@@ -889,6 +986,60 @@ class MainWindow(QMainWindow):
             )
             self.plugin_manager.notify_page_loaded(url, ok)
             self.event_bus.emit(Event.PAGE_LOADED, url=url, ok=ok)
+
+    def _on_credentials_submitted(
+        self,
+        view: ArcanumWebView,
+        origin: str,
+        username: str,
+        password: str,
+    ) -> None:
+        vault = self.password_vault
+        secure_origin = normalize_secure_origin(origin)
+        if (
+            vault is None
+            or not secure_origin
+            or not username.strip()
+            or not password
+            or secure_origin != normalize_secure_origin(view.url().toString())
+        ):
+            return
+        clean_username = username.strip()
+        existing_entry = next(
+            (
+                entry
+                for entry in vault.entries_for_origin(secure_origin)
+                if entry.username == clean_username
+            ),
+            None,
+        )
+        if existing_entry is not None and existing_entry.password == password:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Enregistrer le mot de passe ?",
+            f"Enregistrer les identifiants de {clean_username} pour {secure_origin} ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not vault.unlocked:
+            dialog = PasswordManagerDialog(vault, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted or not vault.unlocked:
+                return
+        try:
+            vault.save(secure_origin, username, password)
+        except (PasswordVaultError, OSError) as exc:
+            QMessageBox.warning(self, "Gestionnaire de mots de passe", str(exc))
+            return
+        self.statusBar().showMessage("Identifiants enregistrés dans le coffre chiffré.", 4500)
+
+    def open_password_manager(self) -> None:
+        if self.password_vault is None:
+            return
+        dialog = PasswordManagerDialog(self.password_vault, self)
+        dialog.exec()
 
     def _focus_newtab_search(self, view: ArcanumWebView) -> None:
         if view is not self.current_view():

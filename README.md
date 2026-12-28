@@ -30,6 +30,12 @@ Construit en Python avec **PySide6 / Qt 6 WebEngine (Chromium)**, Arcanum combin
   - **Page Scraper intégré (`Ctrl+Shift+S`)** : extrait en direct depuis le DOM (même sur les sites JavaScript/SPA) le **code HTML complet**, les **CSS/JS**, les métadonnées, titres, paragraphes, liens, images, tableaux ou tout **sélecteur CSS personnalisé**, avec export **HTML, JSON, CSV ou Markdown**.
   - **Téléchargeur Vidéo intégré `yt-dlp` (`Ctrl+Shift+Y`)** : télécharge les vidéos de YouTube et 1000+ sites ainsi que **n'importe quel flux vidéo/audio détecté** sur la page (`.m3u8`, `.mpd`, `.mp4`, `.webm`, `<video>`, `<iframe>`) avec choix de qualité, barre de progression en direct et prise en charge des cookies de l'espace actif.
   - Recherche inline (`Ctrl+F`), zoom fluide (`Ctrl++`/`Ctrl+-`/`Ctrl+0`) et **Chrome DevTools intégrés** (`F12`).
+- **Gestionnaire de mots de passe**
+  - Coffre local chiffré avec un mot de passe principal, accessible depuis le menu principal.
+  - Confirmation avant chaque nouvel enregistrement; identifiants gérables (ajout, consultation, modification et suppression).
+  - Sur une origine HTTPS enregistrée, une suggestion apparaît au focus du champ mot de passe; Windows Hello doit confirmer avant le remplissage. Désactivé dans les fenêtres privées.
+  - Sous Windows, après le premier déverrouillage, la clé est protégée par DPAPI pour le compte Windows courant; le coffre s'ouvre ensuite sans ressaisir le mot de passe principal. Sur les autres plateformes, le déverrouillage reste manuel.
+  - Le coffre est conservé dans `passwords.vault` dans le dossier de données Arcanum.
 - **Fonds d'écran animés** (Préférences → Fond d'écran) pour la page Nouvel onglet et les pages `arcanum://` : **aurores boréales réalistes**, **galaxie spirale en rotation**, **couleurs dynamiques** (3 couleurs au choix), **image** personnalisée ou **vidéo en boucle** (servie par un mini serveur local `127.0.0.1` avec support `Range`), avec réglage de l'assombrissement.
 - **Thèmes déclaratifs, Extensions & Plugins Python**
   - **Gestionnaire d'Extensions (`Ctrl+Shift+E` / bouton puzzle)** : installez des **WebExtensions Chromium** (dossier `manifest.json` ou `.zip`), des **Userscripts** (`.user.js` compatibles Tampermonkey), créez vos propres scripts dans l'éditeur intégré ou importez des **plugins Python** (`.py`).

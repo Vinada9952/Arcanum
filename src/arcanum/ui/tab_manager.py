@@ -167,6 +167,7 @@ class TabManager(QWidget):
         smooth_scrolling: bool = True,
         webgl_enabled: bool = True,
         webgl_policy: Callable[[str], bool] | None = None,
+        password_manager_enabled: bool = False,
         tab_position: str = "top",
         on_new_tab_url: Callable[[], str] | None = None,
         parent=None,
@@ -179,6 +180,7 @@ class TabManager(QWidget):
         self.smooth_scrolling = smooth_scrolling
         self.webgl_enabled = webgl_enabled
         self.webgl_policy = webgl_policy
+        self.password_manager_enabled = password_manager_enabled
         self._tab_position = tab_position if tab_position in ("top", "left") else "top"
         self._on_new_tab_url = on_new_tab_url or (lambda: "arcanum://newtab")
 
@@ -363,6 +365,7 @@ class TabManager(QWidget):
             smooth_scrolling=self.smooth_scrolling,
             webgl_enabled=self.webgl_enabled,
             webgl_policy=self.webgl_policy,
+            password_manager_enabled=self.password_manager_enabled,
             parent=self.stack,
         )
         view.workspace_id = self.workspace_id

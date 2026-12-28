@@ -16,5 +16,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo [OK] Termine !
+echo [OK] Fini !
 endlocal

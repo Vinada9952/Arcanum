@@ -2,18 +2,48 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from html import escape
+from string import Template
 from urllib.parse import parse_qs
 
-from PySide6.QtCore import QTimer, QUrl, Signal
+from PySide6.QtCore import QFile, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QContextMenuEvent
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import (
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineScript,
+    QWebEngineSettings,
+)
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QMenu
 
 from arcanum.core.crash_guard import extract_recoverable_host
+from arcanum.core.password_vault import normalize_secure_origin
 from arcanum.core.url_utils import INTERNAL_SCHEME
+
+
+class _PasswordCaptureBridge(QObject):
+    credentials_submitted = Signal(str, str, str)
+    password_field_focused = Signal(str)
+
+    def __init__(self, page: QWebEnginePage, parent: QObject) -> None:
+        super().__init__(parent)
+        self._page = page
+
+    @Slot(str, str)
+    def formSubmitted(self, username: str, password: str) -> None:
+        origin = normalize_secure_origin(self._page.url().toString())
+        if origin and username.strip() and password:
+            self.credentials_submitted.emit(origin, username, password)
+
+    @Slot()
+    def passwordFieldFocused(self) -> None:
+        origin = normalize_secure_origin(self._page.url().toString())
+        if origin:
+            self.password_field_focused.emit(origin)
 
 
 class ArcanumWebPage(QWebEnginePage):
@@ -89,6 +119,8 @@ class ArcanumWebView(QWebEngineView):
     toggle_site_webgl_requested = Signal(str)  # host
     renderer_crashed = Signal(object, object, int)  # (self, TerminationStatus, exit_code)
     main_navigation_starting = Signal(object, str)  # (self, target_url)
+    credentials_submitted = Signal(str, str, str)  # (origin, username, password)
+    password_field_focused = Signal(str)  # origin
     link_hovered = Signal(str)
     blocked_count_changed = Signal(int)
 
@@ -103,6 +135,7 @@ class ArcanumWebView(QWebEngineView):
         smooth_scrolling: bool = True,
         webgl_enabled: bool = True,
         webgl_policy: Callable[[str], bool] | None = None,
+        password_manager_enabled: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -113,6 +146,7 @@ class ArcanumWebView(QWebEngineView):
         self.pending_title: str = ""
         self._global_webgl_enabled: bool = webgl_enabled
         self._webgl_policy: Callable[[str], bool] | None = webgl_policy
+        self.password_manager_enabled = password_manager_enabled
         self._last_navigated_url: str = ""
         self.in_flight_url: str = ""
         self._blocked_count: int = 0
@@ -128,6 +162,9 @@ class ArcanumWebView(QWebEngineView):
             parent=self,
         )
         self.setPage(page)
+        self._password_capture_bridge: _PasswordCaptureBridge | None = None
+        if password_manager_enabled:
+            self._install_password_capture(page)
 
         settings = page.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, javascript_enabled)
@@ -149,6 +186,89 @@ class ArcanumWebView(QWebEngineView):
         page.renderProcessTerminated.connect(self._on_render_process_terminated)
         self.loadStarted.connect(self._on_navigation_reset)
         self.loadFinished.connect(self._on_load_settled)
+
+    def _install_password_capture(self, page: QWebEnginePage) -> None:
+        channel = QWebChannel(page)
+        bridge = _PasswordCaptureBridge(page, channel)
+        bridge.credentials_submitted.connect(self.credentials_submitted)
+        bridge.password_field_focused.connect(self.password_field_focused)
+        channel.registerObject("passwordCapture", bridge)
+        world = QWebEngineScript.ScriptWorldId.ApplicationWorld
+        page.setWebChannel(channel, world)
+
+        resource = QFile(":/qtwebchannel/qwebchannel.js")
+        if not resource.open(QFile.OpenModeFlag.ReadOnly):
+            raise RuntimeError("Impossible de charger la ressource Qt WebChannel.")
+        qwebchannel_source = bytes(resource.readAll()).decode("utf-8")
+        resource.close()
+        script = QWebEngineScript()
+        script.setName("arcanum_password_capture")
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        script.setWorldId(world)
+        script.setRunsOnSubFrames(False)
+        script.setSourceCode(
+            qwebchannel_source
+            + """
+            new QWebChannel(qt.webChannelTransport, function(channel) {
+                const bridge = channel.objects.passwordCapture;
+                document.addEventListener("focusin", function(event) {
+                    const input = event.target;
+                    if (input instanceof HTMLInputElement
+                        && input.type === "password"
+                        && !input.value) {
+                        bridge.passwordFieldFocused();
+                    }
+                }, true);
+                document.addEventListener("submit", function(event) {
+                    const form = event.target;
+                    if (!(form instanceof HTMLFormElement)) return;
+                    const password = form.querySelector('input[type="password"]');
+                    if (!password || !password.value) return;
+                    const username = form.querySelector(
+                        'input[autocomplete="username"], input[type="email"], '
+                        + 'input[type="text"], input:not([type])'
+                    );
+                    if (username && username.value) {
+                        bridge.formSubmitted(username.value, password.value);
+                    }
+                }, true);
+            });
+            """
+        )
+        page.scripts().insert(script)
+
+    def autofill_credentials(self, username: str, password: str) -> None:
+        if not self.password_manager_enabled or not normalize_secure_origin(self.url().toString()):
+            return
+        script = Template(
+            """
+            (() => {
+                const user = $username;
+                const secret = $password;
+                const passwordField = document.querySelector('input[type="password"]');
+                if (!passwordField || !passwordField.form) return;
+                const form = passwordField.form;
+                const usernameField = form.querySelector(
+                    'input[autocomplete="username"], input[type="email"], '
+                    + 'input[type="text"], input:not([type])'
+                );
+                if (!usernameField) return;
+                if (!usernameField.value) {
+                    usernameField.value = user;
+                    usernameField.dispatchEvent(new Event("input", { bubbles: true }));
+                    usernameField.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+                if (!passwordField.value) {
+                    passwordField.value = secret;
+                    passwordField.dispatchEvent(new Event("input", { bubbles: true }));
+                    passwordField.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+            })();
+            """
+        ).substitute(username=json.dumps(username), password=json.dumps(password))
+        self.page().runJavaScript(
+            script
+        )
 
     def _on_load_settled(self, _ok: bool) -> None:
         self.in_flight_url = ""
