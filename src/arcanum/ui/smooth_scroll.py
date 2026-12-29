@@ -1,8 +1,9 @@
 """Défilement fluide à inertie indépendant du taux de rafraîchissement (60/120/144/240 Hz).
 
 Transforme les crans brusques de la molette Windows en un glissement fluide via
-``requestAnimationFrame``, tout en laissant intacts les trackpads, le zoom
-(``Ctrl+Molette``), les cartes interactives et ``prefers-reduced-motion``.
+``requestAnimationFrame`` en contournant le double-lissage des sites ayant
+``scroll-behavior: smooth``, tout en préservant les trackpads haute précision,
+le zoom (``Ctrl+Molette``), les canevas interactifs et ``prefers-reduced-motion``.
 """
 
 from __future__ import annotations
@@ -16,29 +17,55 @@ SMOOTH_SCROLL_JS = r"""
     if (window.__arcanumSmoothScrollInstalled) return;
     window.__arcanumSmoothScrollInstalled = true;
 
-    // Respecter la préférence d'accessibilité système
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         return;
     }
 
     const activeAnimations = new WeakMap();
+    const trackedElements = new Set();
 
-    function findScrollableTarget(startNode, deltaY) {
+    function stopAllAnimations() {
+        for (const el of trackedElements) {
+            const st = activeAnimations.get(el);
+            if (st && st.raf) cancelAnimationFrame(st.raf);
+            activeAnimations.delete(el);
+        }
+        trackedElements.clear();
+    }
+
+    function setInstantScroll(el, x, y) {
+        // 'behavior: instant' évite le conflit catastrophique avec CSS 'scroll-behavior: smooth'
+        try {
+            el.scrollTo({ left: x, top: y, behavior: 'instant' });
+        } catch (_err) {
+            el.scrollLeft = x;
+            el.scrollTop = y;
+        }
+    }
+
+    function findScrollableTarget(startNode, dx, dy) {
         let node = startNode;
-        while (node && node !== document && node !== document.documentElement) {
+        const horiz = Math.abs(dx) > Math.abs(dy);
+        while (node && node !== document && node !== document.documentElement && node !== document.body) {
             if (node instanceof Element) {
-                // Ne pas interférer avec les zones interactives spécialisées
                 const tag = node.tagName;
                 if (tag === 'CANVAS' || tag === 'SELECT' || node.getAttribute('role') === 'application') {
                     return null;
                 }
                 const style = window.getComputedStyle(node);
-                const ov = style.overflowY;
-                if ((ov === 'auto' || ov === 'scroll' || ov === 'overlay') && node.scrollHeight > node.clientHeight + 2) {
-                    const atTop = node.scrollTop <= 0 && deltaY < 0;
-                    const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1 && deltaY > 0;
-                    if (!atTop && !atBottom) {
-                        return node;
+                if (horiz) {
+                    const ox = style.overflowX;
+                    if ((ox === 'auto' || ox === 'scroll' || ox === 'overlay') && node.scrollWidth > node.clientWidth + 2) {
+                        const atLeft = node.scrollLeft <= 0 && dx < 0;
+                        const atRight = node.scrollLeft + node.clientWidth >= node.scrollWidth - 1 && dx > 0;
+                        if (!atLeft && !atRight) return node;
+                    }
+                } else {
+                    const oy = style.overflowY;
+                    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && node.scrollHeight > node.clientHeight + 2) {
+                        const atTop = node.scrollTop <= 0 && dy < 0;
+                        const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1 && dy > 0;
+                        if (!atTop && !atBottom) return node;
                     }
                 }
             }
@@ -52,59 +79,92 @@ SMOOTH_SCROLL_JS = r"""
         if (!state) return;
 
         const now = performance.now();
-        const dt = Math.min(0.05, Math.max(0.001, (now - state.lastTime) / 1000));
+        const dt = Math.min(0.05, Math.max(0.0005, (now - state.lastTime) / 1000));
         state.lastTime = now;
 
-        const diff = state.target - state.current;
-        if (Math.abs(diff) < 0.6) {
-            el.scrollTop = state.target;
+        const diffX = state.targetX - state.currentX;
+        const diffY = state.targetY - state.currentY;
+        if (Math.abs(diffX) < 0.45 && Math.abs(diffY) < 0.45) {
+            setInstantScroll(el, state.targetX, state.targetY);
             activeAnimations.delete(el);
+            trackedElements.delete(el);
             return;
         }
 
-        // Lissage exponentiel indépendant du framerate (identique à 60Hz, 120Hz, 144Hz, 240Hz)
-        const factor = 1 - Math.exp(-15 * dt);
-        state.current += diff * factor;
-        el.scrollTop = state.current;
+        // Réponse vive et soyeuse indépendante du framerate (60 / 120 / 144 / 240 Hz)
+        const factor = 1.0 - Math.exp(-18.5 * dt);
+        state.currentX += diffX * factor;
+        state.currentY += diffY * factor;
+        setInstantScroll(el, state.currentX, state.currentY);
         state.raf = requestAnimationFrame(() => animateScroll(el));
     }
 
+    window.addEventListener('mousedown', stopAllAnimations, { passive: true });
+    window.addEventListener('touchstart', stopAllAnimations, { passive: true });
+    window.addEventListener('keydown', (e) => {
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
+            stopAllAnimations();
+        }
+    }, { passive: true });
+
     window.addEventListener('wheel', (e) => {
-        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
 
-        let deltaY = e.deltaY;
-        if (e.deltaMode === 1) deltaY *= 36;       // lignes
-        else if (e.deltaMode === 2) deltaY *= window.innerHeight * 0.85; // pages
+        let dx = e.deltaX;
+        let dy = e.deltaY;
+        if (e.shiftKey && dx === 0) {
+            dx = dy;
+            dy = 0;
+        }
+        if (e.deltaMode === 1) {
+            dx *= 38;
+            dy *= 38;
+        } else if (e.deltaMode === 2) {
+            dx *= window.innerWidth * 0.85;
+            dy *= window.innerHeight * 0.85;
+        }
 
-        // Laisser passer les trackpads qui envoient déjà de petits deltas fluides
-        if (e.deltaMode === 0 && Math.abs(deltaY) < 42) return;
+        // Laisser passer les pavés tactiles haute précision qui émettent déjà des micro-pas continus
+        if (e.deltaMode === 0 && Math.abs(dy) < 40 && Math.abs(dx) < 40) return;
 
-        const targetEl = findScrollableTarget(e.target, deltaY);
+        const targetEl = findScrollableTarget(e.target, dx, dy);
         if (!targetEl) return;
 
-        const maxScroll = targetEl.scrollHeight - targetEl.clientHeight;
-        if (maxScroll <= 0) return;
+        const maxX = Math.max(0, targetEl.scrollWidth - targetEl.clientWidth);
+        const maxY = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+        if (maxX <= 0 && maxY <= 0) return;
 
         e.preventDefault();
 
         let state = activeAnimations.get(targetEl);
         if (!state) {
             state = {
-                current: targetEl.scrollTop,
-                target: targetEl.scrollTop,
+                currentX: targetEl.scrollLeft,
+                currentY: targetEl.scrollTop,
+                targetX: targetEl.scrollLeft,
+                targetY: targetEl.scrollTop,
                 lastTime: performance.now(),
                 raf: 0,
             };
             activeAnimations.set(targetEl, state);
+            trackedElements.add(targetEl);
             state.raf = requestAnimationFrame(() => animateScroll(targetEl));
-        } else if (Math.abs(targetEl.scrollTop - state.current) > 40) {
-            // Resynchroniser si la barre de défilement a été déplacée manuellement
-            state.current = targetEl.scrollTop;
-            state.target = targetEl.scrollTop;
+        } else {
+            // Resynchroniser si la barre de défilement a été manipulée ou en cas d'inversion de sens
+            if (Math.abs(targetEl.scrollTop - state.currentY) > 48) {
+                state.currentY = targetEl.scrollTop;
+                state.targetY = targetEl.scrollTop;
+            }
+            if ((dy < 0 && state.targetY > state.currentY + 4) || (dy > 0 && state.targetY < state.currentY - 4)) {
+                state.targetY = state.currentY;
+            }
+            if ((dx < 0 && state.targetX > state.currentX + 4) || (dx > 0 && state.targetX < state.currentX - 4)) {
+                state.targetX = state.currentX;
+            }
         }
 
-        state.target = Math.max(0, Math.min(maxScroll, state.target + deltaY * 1.05));
+        state.targetX = Math.max(0, Math.min(maxX, state.targetX + dx));
+        state.targetY = Math.max(0, Math.min(maxY, state.targetY + dy));
     }, { passive: false });
 })();
 """

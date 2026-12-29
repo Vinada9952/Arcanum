@@ -244,7 +244,7 @@ class ThemeManager:
             border: 1px solid transparent;
             border-radius: 8px;
             padding: 6px 28px 6px 12px;
-            margin: 3px 2px;
+            margin: 3px 4px;
             min-width: 120px;
             max-width: 230px;
         }}

@@ -43,42 +43,69 @@ def register_arcanum_url_scheme() -> None:
     QWebEngineUrlScheme.registerScheme(scheme)
 
 
-def _base_css(theme: Theme, *, is_private: bool = False) -> str:
+def _base_css(theme: Theme, *, is_private: bool = False, has_wallpaper: bool = False) -> str:
     c = theme.colors
     accent = c["private_accent"] if is_private else c["accent"]
+    body_bg = (
+        "transparent"
+        if has_wallpaper
+        else "radial-gradient(circle at top center, color-mix(in srgb, var(--accent) 16%, var(--bg-primary)), var(--bg-primary) 58%)"
+    )
+    surface_bg = (
+        "color-mix(in srgb, var(--bg-secondary) 64%, transparent)"
+        if has_wallpaper
+        else "var(--bg-secondary)"
+    )
+    elevated_bg = (
+        "color-mix(in srgb, var(--bg-elevated) 68%, transparent)"
+        if has_wallpaper
+        else "var(--bg-elevated)"
+    )
+    border_col = (
+        "color-mix(in srgb, #ffffff 15%, var(--border))"
+        if has_wallpaper
+        else "var(--border)"
+    )
+    card_blur = "backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);" if has_wallpaper else ""
     return f"""
     :root {{
       --bg-primary: {c['bg_primary']};
       --bg-secondary: {c['bg_secondary']};
       --bg-elevated: {c['bg_elevated']};
       --bg-hover: {c['bg_hover']};
-      --border: {c['border']};
+      --surface-glass: {surface_bg};
+      --elevated-glass: {elevated_bg};
+      --border: {border_col};
       --text-primary: {c['text_primary']};
       --text-secondary: {c['text_secondary']};
       --accent: {accent};
       --success: {c['success']};
+      --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
     }}
     * {{ box-sizing: border-box; }}
+    html {{ background: {'#03050c' if has_wallpaper else 'var(--bg-primary)'}; }}
     body {{
       margin: 0;
       min-height: 100vh;
       font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
-      background: radial-gradient(circle at top center, color-mix(in srgb, var(--accent) 16%, var(--bg-primary)), var(--bg-primary) 58%);
+      background: {body_bg};
       color: var(--text-primary);
       display: flex;
       flex-direction: column;
       align-items: center;
       padding: 40px 24px;
+      -webkit-font-smoothing: antialiased;
     }}
-    a {{ color: var(--accent); text-decoration: none; }}
+    a {{ color: var(--accent); text-decoration: none; transition: color 0.16s var(--ease-out-expo); }}
     a:hover {{ text-decoration: underline; }}
-    .container {{ width: 100%; max-width: 920px; }}
+    .container {{ width: 100%; max-width: 920px; position: relative; z-index: 1; }}
     .card {{
-      background: var(--bg-secondary);
+      background: var(--surface-glass);
+      {card_blur}
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 20px 24px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+      border-radius: 18px;
+      padding: 22px 26px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     }}
     .muted {{ color: var(--text-secondary); }}
     .badge {{
@@ -87,14 +114,16 @@ def _base_css(theme: Theme, *, is_private: bool = False) -> str:
       gap: 8px;
       padding: 6px 14px;
       border-radius: 999px;
-      background: var(--bg-elevated);
+      background: var(--elevated-glass);
       border: 1px solid var(--border);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.06);
       font-size: 13px;
       font-weight: 600;
     }}
     .dot {{
       width: 8px; height: 8px; border-radius: 50%;
       background: var(--success);
+      box-shadow: 0 0 10px var(--success);
       display: inline-block;
     }}
     """
@@ -143,22 +172,28 @@ def render_newtab_html(
   <meta charset="utf-8" />
   <title>Nouvel onglet — {APP_NAME}</title>
   <style>
-    {_base_css(theme, is_private=is_private)}
-    .hero {{ text-align: center; margin-top: 4vh; margin-bottom: 32px; }}
-    .clock {{ font-size: 56px; font-weight: 700; letter-spacing: -1.5px; margin: 0; }}
-    .brand {{ font-size: 15px; letter-spacing: 3px; text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: 10px; }}
+    {_base_css(theme, is_private=is_private, has_wallpaper=bool(wallpaper_html))}
+    .hero {{ text-align: center; margin-top: 4vh; margin-bottom: 32px; text-shadow: 0 4px 24px rgba(0, 0, 0, 0.55); }}
+    .clock {{ font-size: 60px; font-weight: 700; letter-spacing: -2px; margin: 0; line-height: 1.08; }}
+    .brand {{ font-size: 14px; letter-spacing: 3.5px; text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: 10px; }}
     .search-box {{
       display: flex;
       gap: 10px;
       max-width: 660px;
       margin: 26px auto 20px;
-      background: var(--bg-secondary);
+      background: var(--surface-glass);
+      {'backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);' if wallpaper_html else ''}
       border: 1.5px solid var(--border);
       border-radius: 999px;
-      padding: 6px 8px 6px 20px;
-      transition: border-color 0.15s ease;
+      padding: 6px 8px 6px 22px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      transition: border-color 0.22s var(--ease-out-expo), box-shadow 0.22s var(--ease-out-expo), transform 0.22s var(--ease-out-expo);
     }}
-    .search-box:focus-within {{ border-color: var(--accent); }}
+    .search-box:focus-within {{
+      border-color: var(--accent);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+      transform: translateY(-1px);
+    }}
     .search-box input {{
       flex: 1;
       background: transparent;
@@ -176,7 +211,10 @@ def render_newtab_html(
       font-weight: 600;
       cursor: pointer;
       font-size: 14px;
+      transition: transform 0.18s var(--ease-out-expo), filter 0.18s var(--ease-out-expo);
     }}
+    .search-box button:hover {{ filter: brightness(1.1); transform: scale(1.02); }}
+    .search-box button:active {{ transform: scale(0.98); }}
     .stats-row {{
       display: flex;
       flex-wrap: wrap;
@@ -197,30 +235,35 @@ def render_newtab_html(
       justify-content: center;
       gap: 10px;
       padding: 18px 12px;
-      background: var(--bg-secondary);
+      background: var(--surface-glass);
       border: 1px solid var(--border);
       border-radius: 16px;
       color: var(--text-primary);
       text-decoration: none !important;
-      transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      will-change: transform;
+      transition: transform 0.22s var(--ease-out-expo), border-color 0.22s var(--ease-out-expo), background-color 0.22s var(--ease-out-expo), box-shadow 0.22s var(--ease-out-expo);
     }}
     .tile:hover {{
-      transform: translateY(-2px);
+      transform: translate3d(0, -3px, 0);
       border-color: var(--accent);
-      background: var(--bg-elevated);
+      background: var(--elevated-glass);
+      box-shadow: 0 14px 28px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.12);
     }}
     .tile-icon {{
       width: 44px; height: 44px;
       border-radius: 12px;
       display: flex; align-items: center; justify-content: center;
-      background: color-mix(in srgb, var(--accent) 22%, var(--bg-elevated));
+      background: color-mix(in srgb, var(--accent) 24%, var(--bg-elevated));
       color: var(--accent);
       font-weight: 800;
       font-size: 18px;
+      transition: transform 0.22s var(--ease-out-expo);
     }}
+    .tile:hover .tile-icon {{ transform: scale(1.06); }}
     .tile-title {{ font-size: 13px; font-weight: 600; text-align: center; }}
     .private-banner {{
-      background: color-mix(in srgb, var(--accent) 18%, var(--bg-secondary));
+      background: color-mix(in srgb, var(--accent) 20%, var(--surface-glass));
       border: 1px solid var(--accent);
       border-radius: 14px;
       padding: 14px 18px;
@@ -231,9 +274,10 @@ def render_newtab_html(
     .hints {{
       display: flex; flex-wrap: wrap; justify-content: center; gap: 18px;
       font-size: 12.5px; color: var(--text-secondary);
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.65);
     }}
     kbd {{
-      background: var(--bg-elevated);
+      background: var(--elevated-glass);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 2px 7px;
@@ -284,6 +328,10 @@ def render_newtab_html(
     }}
     updateClock();
     setInterval(updateClock, 15000);
+    setTimeout(() => {{
+      const inp = document.querySelector('.search-box input');
+      if (inp) inp.focus();
+    }}, 30);
   </script>
 </body>
 </html>
@@ -321,11 +369,13 @@ def render_history_html(theme: Theme, storage: StorageManager, wallpaper_html: s
   <meta charset="utf-8" />
   <title>Historique — {APP_NAME}</title>
   <style>
-    {_base_css(theme)}
+    {_base_css(theme, has_wallpaper=bool(wallpaper_html))}
     h1 {{ margin-top: 0; }}
-    .filter {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-primary); margin-bottom: 18px; font-size: 14px; }}
+    .filter {{ width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--elevated-glass); color: var(--text-primary); margin-bottom: 18px; font-size: 14px; outline: none; transition: border-color 0.18s var(--ease-out-expo); }}
+    .filter:focus {{ border-color: var(--accent); }}
     .list {{ list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }}
-    .row {{ display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 10px; background: var(--bg-elevated); border: 1px solid var(--border); }}
+    .row {{ display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 10px; background: var(--elevated-glass); border: 1px solid var(--border); transition: border-color 0.18s var(--ease-out-expo), transform 0.18s var(--ease-out-expo); }}
+    .row:hover {{ border-color: var(--accent); transform: translate3d(2px, 0, 0); }}
     .row-main {{ display: flex; flex-direction: column; overflow: hidden; }}
     .url {{ font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 560px; }}
     .meta {{ font-size: 12px; white-space: nowrap; }}
@@ -379,11 +429,11 @@ def render_bookmarks_html(theme: Theme, storage: StorageManager, wallpaper_html:
   <meta charset="utf-8" />
   <title>Favoris — {APP_NAME}</title>
   <style>
-    {_base_css(theme)}
+    {_base_css(theme, has_wallpaper=bool(wallpaper_html))}
     h1 {{ margin-top: 0; }}
     .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }}
-    .bm-card {{ display: block; padding: 14px 16px; border-radius: 12px; background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text-primary); text-decoration: none !important; }}
-    .bm-card:hover {{ border-color: var(--accent); }}
+    .bm-card {{ display: block; padding: 14px 16px; border-radius: 12px; background: var(--elevated-glass); border: 1px solid var(--border); color: var(--text-primary); text-decoration: none !important; transition: transform 0.2s var(--ease-out-expo), border-color 0.2s var(--ease-out-expo); }}
+    .bm-card:hover {{ border-color: var(--accent); transform: translate3d(0, -2px, 0); }}
     .bm-folder {{ font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--accent); font-weight: 700; margin-bottom: 6px; }}
     .bm-title {{ font-weight: 600; margin-bottom: 4px; }}
     .bm-url {{ font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
@@ -413,7 +463,7 @@ def render_about_html(
   <meta charset="utf-8" />
   <title>À propos — {APP_NAME}</title>
   <style>
-    {_base_css(theme)}
+    {_base_css(theme, has_wallpaper=bool(wallpaper_html))}
     h1 {{ margin-top: 0; }}
     table {{ width: 100%; border-collapse: collapse; margin-top: 16px; }}
     td {{ padding: 10px 8px; border-bottom: 1px solid var(--border); font-size: 14px; }}

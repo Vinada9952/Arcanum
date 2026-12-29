@@ -23,8 +23,10 @@ from arcanum.ui.wallpapers import WALLPAPER_MODES, build_wallpaper_html, safe_co
 
 def test_wallpaper_html_modes() -> None:
     assert build_wallpaper_html(mode="none") == ""
-    assert "arc-cv" in build_wallpaper_html(mode="aurora")
-    assert "createRadialGradient" in build_wallpaper_html(mode="galaxy")
+    aurora = build_wallpaper_html(mode="aurora")
+    assert "arc-cv" in aurora and "bakeProceduralGLSL" in aurora and "AURORA_FRAG" in aurora
+    galaxy = build_wallpaper_html(mode="galaxy")
+    assert "bakeProceduralGLSL" in galaxy and "evalGalacticDisk" in galaxy and "GALAXY_FRAG" in galaxy
     grad = build_wallpaper_html(mode="gradient", colors=("#112233", "#445566", "#778899"))
     assert "#112233" in grad and "wp-grad" in grad
     assert 'src="http://127.0.0.1:1/x.png"' in build_wallpaper_html(

@@ -7,7 +7,15 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEngineFindTextResult, QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -123,7 +131,8 @@ class MainWindow(QMainWindow):
         self._on_sync_scripts = on_sync_scripts
 
         self._devtools_view: QWebEngineView | None = None
-        self._sidebar_anim: QPropertyAnimation | None = None
+        self._sidebar_anim: QVariantAnimation | QPropertyAnimation | None = None
+        self._sidebar_target_visible: bool = False
         self._panels: list[PanelSpec] = self._load_panels()
         self._shortcuts: list[QShortcut] = []
         self._pending_blocked_delta: int = 0
@@ -145,8 +154,14 @@ class MainWindow(QMainWindow):
         # Sauvegarde anticipée de session avant l'exécution WebGL des pages externes
         self._session_snapshot_timer = QTimer(self)
         self._session_snapshot_timer.setSingleShot(True)
-        self._session_snapshot_timer.setInterval(250)
+        self._session_snapshot_timer.setInterval(120)
         self._session_snapshot_timer.timeout.connect(self._persist_session_snapshot)
+
+        # Regroupe les rafraîchissements du badge Shield lors de rafales de blocages réseau
+        self._shield_ui_timer = QTimer(self)
+        self._shield_ui_timer.setSingleShot(True)
+        self._shield_ui_timer.setInterval(45)
+        self._shield_ui_timer.timeout.connect(self._sync_shield_ui)
 
         self.setWindowTitle(f"{APP_NAME} — Navigation Privée" if is_private else APP_NAME)
         self.resize(1320, 840)
@@ -242,6 +257,41 @@ class MainWindow(QMainWindow):
             )
             self._connected_interceptors.append(inter)
 
+    def _render_internal_page_html(self, url_str: str) -> str:
+        from urllib.parse import urlparse
+
+        from arcanum.ui.internal_pages import (
+            render_about_html,
+            render_bookmarks_html,
+            render_history_html,
+            render_newtab_html,
+        )
+        from arcanum.ui.wallpapers import build_wallpaper_html
+
+        cfg = self.config_manager.config
+        theme = self.theme_manager.get_theme(cfg.theme)
+        wallpaper = build_wallpaper_html(
+            mode=cfg.wallpaper_mode,
+            colors=(cfg.wallpaper_color_a, cfg.wallpaper_color_b, cfg.wallpaper_color_c),
+            media_url="",
+            dim=cfg.wallpaper_dim,
+        )
+        host = (urlparse(url_str).netloc or "newtab").lower()
+        if host == "history":
+            return render_history_html(theme, self.storage, wallpaper)
+        if host == "bookmarks":
+            return render_bookmarks_html(theme, self.storage, wallpaper)
+        if host == "about":
+            return render_about_html(theme, self.config_manager, self.blocker, wallpaper)
+        return render_newtab_html(
+            theme,
+            self.config_manager,
+            self.storage,
+            self.blocker,
+            is_private=self.is_private,
+            wallpaper_html=wallpaper,
+        )
+
     def _ensure_workspace_tab_manager(self, workspace_id: str) -> TabManager:
         existing = self._workspace_tab_managers.get(workspace_id)
         if existing is not None:
@@ -266,6 +316,8 @@ class MainWindow(QMainWindow):
             password_manager_enabled=self.password_vault is not None,
             tab_position=cfg.tab_position,
             on_new_tab_url=lambda: self.config_manager.config.homepage,
+            internal_html_provider=self._render_internal_page_html,
+            blocker=self.blocker,
             parent=self.workspace_stack,
         )
         tm.tab_created.connect(self._wire_web_view)
@@ -739,7 +791,11 @@ class MainWindow(QMainWindow):
         view.loadFinished.connect(lambda ok, v=view: self._on_view_load_finished(v, ok))
         view.link_hovered.connect(self._on_link_hovered)
         view.blocked_count_changed.connect(
-            lambda _count, v=view: self._sync_shield_ui() if v is self.current_view() else None
+            lambda _count, v=view: (
+                self._shield_ui_timer.start()
+                if (v is self.current_view() and not self._shield_ui_timer.isActive())
+                else None
+            )
         )
         view.inspect_element_requested.connect(lambda v: self.open_devtools_for(v))
         view.internal_search_requested.connect(
@@ -872,7 +928,7 @@ class MainWindow(QMainWindow):
         if not self.is_private and self._crash_journal is not None:
             self._crash_journal.record_navigation(url_str)
         if not self.is_private and extract_recoverable_host(url_str):
-            self._persist_session_snapshot()
+            self._session_snapshot_timer.start()
 
     def _on_view_renderer_crashed(
         self,
@@ -1324,24 +1380,61 @@ class MainWindow(QMainWindow):
             self.showFullScreen()
 
     def toggle_sidebar(self) -> None:
+        currently_open = self.sidebar.isVisible() and (
+            self._sidebar_anim is None or self._sidebar_target_visible
+        )
         if self._sidebar_anim is not None:
             self._sidebar_anim.stop()
-        visible = not self.sidebar.isVisible()
+            self._sidebar_anim = None
+
+        visible = not currently_open
+        self._sidebar_target_visible = visible
+        target_w = max(240, self.config_manager.config.sidebar_width)
+        total_w = max(target_w + 200, sum(self.main_splitter.sizes()) or self.width())
+
+        anim = QVariantAnimation(self)
+        anim.setDuration(175)
+        anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+
+        def _apply_width(val: object) -> None:
+            w = int(val)
+            self.sidebar.setMinimumWidth(0)
+            self.sidebar.setMaximumWidth(max(0, w))
+            self.main_splitter.setSizes([w, max(120, total_w - w)])
+
         if visible:
+            start_w = self.sidebar.width() if self.sidebar.isVisible() else 0
             self.sidebar.refresh_all()
-            target_w = max(240, self.config_manager.config.sidebar_width)
-            self.sidebar.setMaximumWidth(0)
+            self.sidebar.setMinimumWidth(0)
+            self.sidebar.setMaximumWidth(start_w)
             self.sidebar.setVisible(True)
-            self._sidebar_anim = QPropertyAnimation(self.sidebar, b"maximumWidth", self)
-            self._sidebar_anim.setDuration(170)
-            self._sidebar_anim.setStartValue(0)
-            self._sidebar_anim.setEndValue(target_w)
-            self._sidebar_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self._sidebar_anim.finished.connect(lambda: self.sidebar.setMaximumWidth(520))
-            self._sidebar_anim.start()
+            anim.setStartValue(start_w)
+            anim.setEndValue(target_w)
+            anim.valueChanged.connect(_apply_width)
+
+            def _finish_open() -> None:
+                self.sidebar.setMinimumWidth(240)
+                self.sidebar.setMaximumWidth(520)
+                self.main_splitter.setSizes([target_w, max(120, total_w - target_w)])
+                self._sidebar_anim = None
+
+            anim.finished.connect(_finish_open)
         else:
-            self.sidebar.setVisible(False)
-            self.sidebar.setMaximumWidth(520)
+            start_w = max(1, self.sidebar.width())
+            anim.setStartValue(start_w)
+            anim.setEndValue(0)
+            anim.valueChanged.connect(_apply_width)
+
+            def _finish_close() -> None:
+                self.sidebar.setVisible(False)
+                self.sidebar.setMinimumWidth(240)
+                self.sidebar.setMaximumWidth(520)
+                self._sidebar_anim = None
+
+            anim.finished.connect(_finish_close)
+
+        self._sidebar_anim = anim
+        anim.start()
         self.config_manager.set("sidebar_visible", visible)
 
     def show_downloads_panel(self) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -176,14 +176,23 @@ class NavigationBar(QWidget):
 
         outer.addLayout(row)
 
-        # Barre de progression fine en bas de la barre de navigation
+        # Barre de progression fine à hauteur constante (évite tout recalcul de layout/viewport Chromium)
         self.progress_bar = QProgressBar(self)
-        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(3)
-        self.progress_bar.setVisible(False)
+        self.progress_bar.setFixedHeight(2)
         outer.addWidget(self.progress_bar)
+
+        self._progress_anim = QVariantAnimation(self)
+        self._progress_anim.setDuration(140)
+        self._progress_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._progress_anim.valueChanged.connect(lambda v: self.progress_bar.setValue(int(v)))
+
+        self._progress_reset_timer = QTimer(self)
+        self._progress_reset_timer.setSingleShot(True)
+        self._progress_reset_timer.setInterval(180)
+        self._progress_reset_timer.timeout.connect(lambda: self.progress_bar.setValue(0))
 
     def _tool_button(self, tooltip: str) -> QToolButton:
         btn = QToolButton(self)
@@ -266,11 +275,27 @@ class NavigationBar(QWidget):
         self.forward_btn.setEnabled(can_forward)
 
     def set_loading(self, loading: bool, progress: int = 0) -> None:
-        """Met à jour l'état de chargement et la barre de progression."""
+        """Met à jour l'état de chargement et anime la barre de progression sans relayout."""
         changed = loading != self._is_loading
         self._is_loading = loading
-        self.progress_bar.setVisible(loading and 0 < progress < 100)
-        self.progress_bar.setValue(progress)
+        self._progress_reset_timer.stop()
+        self._progress_anim.stop()
+
+        if loading and progress < 100:
+            target = max(80, min(960, int(progress) * 10))
+            cur = self.progress_bar.value()
+            self._progress_anim.setStartValue(cur if cur > 0 else 0)
+            self._progress_anim.setEndValue(max(cur, target) if cur < 960 else target)
+            self._progress_anim.start()
+        else:
+            if self.progress_bar.value() > 0:
+                self._progress_anim.setStartValue(self.progress_bar.value())
+                self._progress_anim.setEndValue(1000)
+                self._progress_anim.start()
+                self._progress_reset_timer.start()
+            else:
+                self.progress_bar.setValue(0)
+
         if changed:
             self._refresh_dynamic_icons()
 

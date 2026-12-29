@@ -116,8 +116,8 @@ class SlidingWebPanel(QFrame):
         root.addWidget(self.stack, 1)
 
         self._anim = QPropertyAnimation(self, b"pos", self)
-        self._anim.setDuration(230)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.setDuration(200)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuart)
         self._anim.finished.connect(self._after_animation)
         self._grip = _ResizeGrip(self)
         self._grip.raise_()
@@ -152,8 +152,10 @@ class SlidingWebPanel(QFrame):
         max_width = 900
         if parent is not None:
             max_width = max(320, min(900, parent.width() - self._anchor[0] - 80))
-        self._width = max(320, min(max_width, int(width)))
-        if self._open:
+        clamped = max(320, min(max_width, int(width)))
+        changed = clamped != self._width
+        self._width = clamped
+        if self._open and (changed or self.width() != self._width):
             self._anim.stop()
             x, y, h = self._anchor
             self.setGeometry(x, y, self._width, h)

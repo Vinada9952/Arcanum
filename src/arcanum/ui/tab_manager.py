@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from PySide6.QtCore import QPoint, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor
@@ -33,6 +34,7 @@ from arcanum.core.workspaces import WORKSPACE_COLOR_PALETTE
 from arcanum.themes.manager import Theme
 from arcanum.ui.icons import make_icon
 from arcanum.ui.web_view import ArcanumWebView
+from arcanum.ui.webview2_view import ArcanumWebView2, is_webview2_available
 
 
 @dataclass
@@ -111,7 +113,7 @@ class _ArcanumTabBar(QTabBar):
     def tabSizeHint(self, index: int) -> QSize:  # noqa: N802 (Qt API)
         base = super().tabSizeHint(index)
         if 0 <= index < len(self._pinned_flags) and self._pinned_flags[index]:
-            return QSize(44, base.height())
+            return QSize(48, base.height())
         return base
 
     def reposition_close_buttons(self) -> None:
@@ -121,10 +123,10 @@ class _ArcanumTabBar(QTabBar):
                 icon_btn = self.tabButton(idx, QTabBar.ButtonPosition.LeftSide)
                 if icon_btn is not None:
                     prect = self.tabRect(idx)
-                    icon_btn.move(
-                        prect.x() + (prect.width() - icon_btn.width()) // 2,
-                        prect.y() + (prect.height() - icon_btn.height()) // 2,
-                    )
+                    px = prect.x() + (prect.width() - icon_btn.width()) // 2
+                    py = prect.y() + (prect.height() - icon_btn.height()) // 2
+                    if icon_btn.x() != px or icon_btn.y() != py:
+                        icon_btn.move(px, py)
                 continue
             btn = self.tabButton(idx, QTabBar.ButtonPosition.RightSide)
             if btn is None:
@@ -134,7 +136,16 @@ class _ArcanumTabBar(QTabBar):
             # Tenir compte de la marge droite (2 px) du QTabBar::tab
             x = rect.x() + rect.width() - bw - 8
             y = rect.y() + (rect.height() - bh) // 2
-            btn.move(x, y)
+            if btn.x() != x or btn.y() != y:
+                btn.move(x, y)
+
+    def tabInserted(self, index: int) -> None:  # noqa: N802 (Qt API)
+        super().tabInserted(index)
+        self.reposition_close_buttons()
+
+    def tabRemoved(self, index: int) -> None:  # noqa: N802 (Qt API)
+        super().tabRemoved(index)
+        self.reposition_close_buttons()
 
     def tabLayoutChange(self) -> None:  # noqa: N802 (Qt API)
         super().tabLayoutChange()
@@ -143,10 +154,6 @@ class _ArcanumTabBar(QTabBar):
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().resizeEvent(event)
         self.reposition_close_buttons()
-
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
-        self.reposition_close_buttons()
-        super().paintEvent(event)
 
 
 class TabManager(QWidget):
@@ -170,6 +177,8 @@ class TabManager(QWidget):
         password_manager_enabled: bool = False,
         tab_position: str = "top",
         on_new_tab_url: Callable[[], str] | None = None,
+        internal_html_provider: Callable[[str], str] | None = None,
+        blocker: Any = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -183,6 +192,8 @@ class TabManager(QWidget):
         self.password_manager_enabled = password_manager_enabled
         self._tab_position = tab_position if tab_position in ("top", "left") else "top"
         self._on_new_tab_url = on_new_tab_url or (lambda: "arcanum://newtab")
+        self._internal_html_provider = internal_html_provider
+        self._blocker = blocker
 
         self._views: list[ArcanumWebView] = []
         self._visible_views: list[ArcanumWebView] = []
@@ -293,9 +304,9 @@ class TabManager(QWidget):
     def groups(self) -> list[TabGroup]:
         return list(self._groups.values())
 
-    def current_view(self) -> ArcanumWebView | None:
+    def current_view(self) -> ArcanumWebView | ArcanumWebView2 | None:
         widget = self.stack.currentWidget()
-        return widget if isinstance(widget, ArcanumWebView) else None
+        return widget if isinstance(widget, (ArcanumWebView, ArcanumWebView2)) else None
 
     def current_index(self) -> int:
         view = self.current_view()
@@ -357,17 +368,32 @@ class TabManager(QWidget):
         group_id: str = "",
     ) -> ArcanumWebView:
         """Crée un nouvel onglet (optionnellement rattaché à un îlot ``group_id``)."""
-        view = ArcanumWebView(
-            self.profile,
-            on_create_window=self._create_popup_view,
-            default_zoom=self.default_zoom,
-            javascript_enabled=self.javascript_enabled,
-            smooth_scrolling=self.smooth_scrolling,
-            webgl_enabled=self.webgl_enabled,
-            webgl_policy=self.webgl_policy,
-            password_manager_enabled=self.password_manager_enabled,
-            parent=self.stack,
-        )
+        if is_webview2_available():
+            view: Any = ArcanumWebView2(
+                self.profile,
+                internal_html_provider=self._internal_html_provider,
+                blocker=self._blocker,
+                on_create_window=self._create_popup_view,
+                default_zoom=self.default_zoom,
+                javascript_enabled=self.javascript_enabled,
+                smooth_scrolling=self.smooth_scrolling,
+                webgl_enabled=self.webgl_enabled,
+                webgl_policy=self.webgl_policy,
+                password_manager_enabled=self.password_manager_enabled,
+                parent=self.stack,
+            )
+        else:
+            view = ArcanumWebView(
+                self.profile,
+                on_create_window=self._create_popup_view,
+                default_zoom=self.default_zoom,
+                javascript_enabled=self.javascript_enabled,
+                smooth_scrolling=self.smooth_scrolling,
+                webgl_enabled=self.webgl_enabled,
+                webgl_policy=self.webgl_policy,
+                password_manager_enabled=self.password_manager_enabled,
+                parent=self.stack,
+            )
         view.workspace_id = self.workspace_id
         view.pinned = pinned
         if group_id and group_id in self._groups:
