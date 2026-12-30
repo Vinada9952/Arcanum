@@ -405,6 +405,10 @@ class ArcanumWebView2(QWidget):
             wv.FaviconChanged += self._on_favicon_changed
         except Exception:
             pass
+        try:
+            wv.ContextMenuRequested += self._on_context_menu_requested
+        except Exception:
+            pass
 
         # Arcanum Shield : blocage réseau + script anti-pub YouTube pré-exécution
         if self._blocker is not None and self._blocker.enabled:
@@ -507,8 +511,54 @@ class ArcanumWebView2(QWidget):
             args.Handled = True
             QTimer.singleShot(
                 0,
-                lambda u=uri: self.open_link_in_new_tab_requested.emit(QUrl(u), True),
+                lambda u=uri: self.open_link_in_new_tab_requested.emit(QUrl(u), False),
             )
+
+    def _on_context_menu_requested(self, _sender: Any, args: Any) -> None:
+        """Ajoute « Ouvrir dans un nouvel onglet » et « Ouvrir dans une nouvelle fenêtre » sur les liens."""
+        try:
+            target = args.ContextMenuTarget
+            if not target.HasLinkUri:
+                return
+            link_uri = str(target.LinkUri or "")
+            if not link_uri:
+                return
+            env = self._env
+            if env is None:
+                return
+            from Microsoft.Web.WebView2.Core import (  # type: ignore[import-untyped]
+                CoreWebView2ContextMenuItemKind,
+            )
+
+            menu_items = args.MenuItems
+            new_tab_item = env.CreateContextMenuItem(
+                "Ouvrir dans un nouvel onglet",
+                None,
+                CoreWebView2ContextMenuItemKind.Command,
+            )
+            new_tab_item.CustomItemSelected += lambda _s, _a, u=link_uri: QTimer.singleShot(
+                0,
+                lambda url=u: self.open_link_in_new_tab_requested.emit(QUrl(url), False),
+            )
+            new_win_item = env.CreateContextMenuItem(
+                "Ouvrir dans une nouvelle fenêtre",
+                None,
+                CoreWebView2ContextMenuItemKind.Command,
+            )
+            new_win_item.CustomItemSelected += lambda _s, _a, u=link_uri: QTimer.singleShot(
+                0,
+                lambda url=u: self.open_link_in_new_window_requested.emit(QUrl(url)),
+            )
+            sep_item = env.CreateContextMenuItem(
+                "",
+                None,
+                CoreWebView2ContextMenuItemKind.Separator,
+            )
+            menu_items.Insert(0, sep_item)
+            menu_items.Insert(0, new_win_item)
+            menu_items.Insert(0, new_tab_item)
+        except Exception:
+            pass
 
     def _on_controller_got_focus(self, _sender: Any, _args: Any) -> None:
         win = self.window()

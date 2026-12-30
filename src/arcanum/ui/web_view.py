@@ -417,17 +417,17 @@ class ArcanumWebView(QWebEngineView):
 
         hovered = self._last_hovered_link
         if hovered:
-            open_tab_act = QAction("Ouvrir le lien dans un nouvel onglet", menu)
+            open_tab_act = QAction("Ouvrir dans un nouvel onglet", menu)
             open_tab_act.triggered.connect(
-                lambda: self.open_link_in_new_tab_requested.emit(QUrl(hovered), True)
+                lambda: self.open_link_in_new_tab_requested.emit(QUrl(hovered), False)
             )
             menu.addAction(open_tab_act)
 
-            open_bg_act = QAction("Ouvrir le lien en arrière-plan", menu)
-            open_bg_act.triggered.connect(
-                lambda: self.open_link_in_new_tab_requested.emit(QUrl(hovered), False)
+            open_win_act = QAction("Ouvrir dans une nouvelle fenêtre", menu)
+            open_win_act.triggered.connect(
+                lambda: self.open_link_in_new_window_requested.emit(QUrl(hovered))
             )
-            menu.addAction(open_bg_act)
+            menu.addAction(open_win_act)
 
             copy_link_act = QAction("Copier l'adresse du lien", menu)
             copy_link_act.triggered.connect(
