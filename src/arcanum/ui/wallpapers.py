@@ -10,6 +10,8 @@ Architecture hybride haute fréquence (60-240 Hz) :
   reflets d'eau ondulés par Fresnel, rotation galactique différentielle multi-couches,
   scintillement stellaire et parallaxe caméra amortie) s'exécutent sur un canevas 2D
   direct sans lecture GPU->CPU par trame, garantissant un framerate verrouillé au VSync.
+- Les utilisateurs ayant demandé une réduction des animations (``prefers-reduced-motion``)
+  voient une image statique.
 """
 
 from __future__ import annotations
@@ -73,11 +75,21 @@ _GRADIENT_CSS = """
 @keyframes arcDrift1 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(18vmax,11vmax,0) scale(1.22); } }
 @keyframes arcDrift2 { 0%,100% { transform: translate3d(0,0,0) scale(1.08); } 50% { transform: translate3d(-19vmax,9vmax,0) scale(0.92); } }
 @keyframes arcDrift3 { 0%,100% { transform: translate3d(0,0,0) scale(1); } 50% { transform: translate3d(13vmax,-15vmax,0) scale(1.25); } }
+@media (prefers-reduced-motion: reduce) {
+  #arc-wp .wp-grad, #arc-wp .wp-grad::before, #arc-wp .wp-grad i { animation: none !important; }
+}
 </style>
 """
 
-# Utilitaire commun : synthèse procédurale GLSL hors-écran en 1 passe (zéro pénalité ReadPixels par frame !)
+# Utilitaires communs : synthèse procédurale GLSL hors-écran en 1 passe, anti-rebond, bruit FBM JS
 _BAKE_HELPER_JS = r"""
+const arcReduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+function debounce(fn, ms) {
+  let id;
+  return () => { clearTimeout(id); id = setTimeout(fn, ms); };
+}
+
 function bakeProceduralGLSL(w, h, fragSrc, uniforms) {
   try {
     const glCv = document.createElement('canvas');
@@ -199,7 +211,7 @@ void main() {
   float striations = mix(0.45, 1.0, pow(r2, 1.55)) * (0.62 + 0.58 * pow(fineRays, 1.8));
   float curtainMask = smoothstep(0.18, 0.85, r1) * striations;
 
-  // Profil vertical physique : bord inférieur net très lumineux + longue queue exponentielle vers la haute atmosphère
+  // Profil vertical : bord inférieur net très lumineux + longue queue exponentielle vers la haute atmosphère
   float lowerEdge = smoothstep(0.01, 0.11, h);
   float verticalDecay = exp(-max(0.0, h - 0.09) * (3.1 + r1 * 1.4)) * (1.0 - smoothstep(0.86, 1.0, h));
   float intensity = curtainMask * lowerEdge * verticalDecay;
@@ -358,7 +370,7 @@ function syncBuffers() {
   sctx = sceneBuf.getContext('2d', { alpha: false });
 }
 syncBuffers();
-window.addEventListener('resize', syncBuffers, { passive: true });
+window.addEventListener('resize', debounce(syncBuffers, 150), { passive: true });
 
 let rafId = 0, lastTs = performance.now(), tAcc = 0;
 function frame(now) {
@@ -388,7 +400,7 @@ function frame(now) {
 
   // 2. Draperies d'aurores boréales animées par tranches verticales déformées en perspective 3D
   sctx.globalCompositeOperation = 'lighter';
-  const STRIP_W = 16;
+  const STRIP_W = 24;
   const cols = Math.ceil(W / STRIP_W);
   let totalRadiance = 0;
 
@@ -468,16 +480,17 @@ function frame(now) {
   ctx.fillStyle = shore;
   ctx.fillRect(0, waterY - 4, W, 18);
 
-  rafId = requestAnimationFrame(frame);
+  if (!arcReduced) rafId = requestAnimationFrame(frame);
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !rafId) {
+  if (!document.hidden && !rafId && !arcReduced) {
     lastTs = performance.now();
     rafId = requestAnimationFrame(frame);
   }
 });
-rafId = requestAnimationFrame(frame);
+if (arcReduced) frame(performance.now());
+else rafId = requestAnimationFrame(frame);
 })();
 """
 )
@@ -490,16 +503,13 @@ const cv = document.getElementById('arc-cv');
 if (!cv) return;
 const ctx = cv.getContext('2d', { alpha: false });
 
-// Shader GLSL procédural synthétisant séparément les couches volumétriques 3D de la galaxie :
-// uLayer = 0 -> Disque spiral externe (jeunes étoiles bleues OB, nébuleuses H-II roses 656nm, amas stellaires)
-// uLayer = 1 -> Onde spirale interne + couloirs de poussières sombres Beer-Lambert et diffusion chaude
-// uLayer = 2 -> Barre galactique dorée et bulbe stellaire ancien
+// Galaxie spirale photoréaliste vue de biais : une passe GLSL par couche
+// uLayer = 0 -> émission (étoiles, bras bleus, régions HII, bulbe, grain)
+// uLayer = 1 -> absorption (couloirs de poussière sombres)
 const GALAXY_FRAG = `
 precision highp float;
 uniform vec2 uRes;
 uniform float uLayer;
-
-mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 
 float hash21(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -514,132 +524,110 @@ float vnoise(vec2 p) {
 }
 float fbm(vec2 p) {
   float v = 0.0, a = 0.5;
-  mat2 m = mat2(1.62, 1.18, -1.18, 1.62);
-  for (int i = 0; i < 6; i++) { v += a * vnoise(p); p = m * p; a *= 0.52; }
+  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+  for (int i = 0; i < 7; i++) { v += a * vnoise(p); p = m * p; a *= 0.5; }
   return v;
 }
-
-void evalGalacticDisk(vec2 gp, float layerMode, out vec4 outCol) {
-  float r = length(gp);
-  if (r > 0.98) { outCol = vec4(0.0); return; }
-  float ang = atan(gp.y, gp.x);
-  float logR = log(max(r, 0.018));
-
-  // Domain-warping multi-échelle pour sculpter des filaments gazeux réalistes
-  float w1 = fbm(gp * 4.2 + vec2(2.1, 7.4));
-  float w2 = fbm(gp * 8.5 + vec2(w1 * 2.5, -w1 * 2.1));
-  float warp = (w1 - 0.5) * 1.15;
-
-  float pitch = 2.88;
-  float phase2 = ang * 2.0 - pitch * logR + warp;
-  float phase4 = ang * 4.0 - pitch * 1.94 * logR + warp * 1.35 + 1.05;
-
-  float mainArms = pow(0.5 + 0.5 * cos(phase2), 2.4);
-  float spurs = pow(0.5 + 0.5 * cos(phase4), 3.5) * 0.55;
-  float spiral = clamp(mainArms + spurs, 0.0, 1.35);
-
-  float diskEnv = exp(-r * 2.55) * smoothstep(0.98, 0.18, r);
-  float innerFade = smoothstep(0.03, 0.17, r);
-
-  if (layerMode < 0.5) {
-    // COUCHE 0 : Bras spiraux OB bleus + régions H-II magenta + pétillement de milliers d'amas d'étoiles
-    float cloud = smoothstep(0.22, 0.86, w2);
-    float armLum = spiral * (0.34 + 0.92 * cloud) * diskEnv * innerFade;
-    vec3 blueStars = mix(vec3(0.30, 0.54, 1.0), vec3(0.78, 0.90, 1.0), cloud) * armLum * 1.75;
-
-    float hiiNoise = fbm(gp * 16.0 - w2 * 2.4);
-    float hii = pow(max(0.0, spiral * smoothstep(0.54, 0.86, hiiNoise)), 2.0) * diskEnv * innerFade;
-    vec3 hiiCol = mix(vec3(1.0, 0.20, 0.56), vec3(0.92, 0.42, 0.88), hiiNoise) * hii * 2.15;
-
-    // Micro-étoiles et amas ouverts intégrés dans les bras
-    float stars = 0.0;
-    for (int s = 1; s <= 2; s++) {
-      float sc = s == 1 ? 72.0 : 128.0;
-      vec2 sg = gp * sc;
-      vec2 id = floor(sg);
-      vec2 gv = fract(sg) - 0.5;
-      float h = hash21(id + float(s) * 19.0);
-      if (h > 0.62) {
-        vec2 off = (vec2(hash21(id + 3.1), hash21(id + 8.7)) - 0.5) * 0.66;
-        float d = length(gv - off);
-        stars += exp(-d * d * 95.0) * pow((h - 0.62) / 0.38, 1.45) * (s == 1 ? 1.0 : 0.65);
-      }
-    }
-    vec3 clusterCol = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.86, 0.72), exp(-r * 3.2))
-                    * stars * (0.20 + 1.55 * spiral) * diskEnv * 1.35;
-
-    vec3 rgb = blueStars + hiiCol + clusterCol;
-    float a = clamp(max(armLum, max(hii, stars * diskEnv * 0.5)) * 1.35, 0.0, 1.0);
-    outCol = vec4(rgb, a);
-  } else if (layerMode < 1.5) {
-    // COUCHE 1 : Couloirs de poussière interstellaire sombre (absorption) + liseré diffusé chaud (rotation différentielle)
-    float dustWave = pow(0.5 + 0.5 * cos(phase2 + 0.76), 3.8);
-    float dustFil = fbm(gp * 13.5 + vec2(w2 * 2.8, w1 * 2.3));
-    float dust = dustWave * smoothstep(0.34, 0.78, dustFil) * exp(-r * 2.3) * smoothstep(0.92, 0.14, r) * innerFade;
-    // Couleur sombre ambrée (absorbe le fond en source-over tout en ajoutant la diffusion avant du bulbe)
-    vec3 warmScatter = vec3(0.24, 0.11, 0.05) * exp(-r * 3.4) * 2.2 + vec3(0.02, 0.015, 0.025);
-    outCol = vec4(warmScatter, clamp(dust * 1.65, 0.0, 0.86));
-  } else {
-    // COUCHE 2 : Barre galactique centrale et bulbe doré chaud
-    vec2 bp = rot(-0.32) * gp;
-    float bar = exp(-(bp.x * bp.x * 16.0 + bp.y * bp.y * 82.0));
-    float bulge = exp(-r * 7.2) + 0.45 * exp(-r * 3.4);
-    float filaments = 0.82 + 0.28 * w2;
-    vec3 col = vec3(1.0, 0.78, 0.48) * bulge * filaments * 1.15
-             + vec3(1.0, 0.72, 0.42) * bar * filaments * 0.85
-             + vec3(1.0, 0.96, 0.88) * exp(-r * 26.0) * 1.4;
-    float a = clamp((bulge * 0.9 + bar * 0.65) * smoothstep(0.95, 0.1, r), 0.0, 1.0);
-    outCol = vec4(col, a);
-  }
+// Étoile ponctuelle résolue : au plus une par cellule, profil gaussien
+float starPoint(vec2 p, float density, float sharp) {
+  vec2 id = floor(p), f = fract(p) - 0.5;
+  float h = hash21(id + 0.37);
+  if (h < 1.0 - density) return 0.0;
+  vec2 off = (vec2(hash21(id + 1.7), hash21(id + 5.3)) - 0.5) * 0.6;
+  vec2 dv = f - off;
+  float b = pow(hash21(id + 9.1), 4.0);
+  return b * exp(-dot(dv, dv) * sharp);
 }
 
 void main() {
-  vec2 gp = (gl_FragCoord.xy / uRes) * 2.0 - 1.0;
-  vec4 c;
-  evalGalacticDisk(gp, uLayer, c);
-  gl_FragColor = c;
+  vec2 s = (gl_FragCoord.xy / uRes) * 2.0 - 1.0;
+  const float CI = 0.42;   // cos(inclinaison) : disque vu de biais
+  const float PA = -0.55;  // angle de position du disque
+  vec2 q = mat2(cos(PA), -sin(PA), sin(PA), cos(PA)) * s;
+  vec2 d = vec2(q.x, q.y / CI);      // coordonnées dans le plan du disque
+  float r = length(d);
+  float ang = atan(d.y, d.x);
+  float logR = log(max(r, 0.02));
+  float edge = smoothstep(1.0, 0.55, r);
+  float diskI = exp(-r * 3.1) * edge;
+
+  // Déformation des bras par bruit multi-échelle (les bras ne sont jamais parfaits)
+  float w1 = fbm(d * 2.6 + vec2(3.1, 1.7));
+  float w2 = fbm(d * 6.5 - vec2(w1 * 2.2, w1 * 1.4));
+  float warp = (w1 - 0.5) * 1.7;
+
+  // Bras logarithmiques : 2 bras principaux (m=2) et un éperon (m=4), entiers donc sans couture
+  float phase = 2.0 * ang - 2.25 * logR + warp;
+  float arms = pow(0.5 + 0.5 * cos(phase), 2.2);
+  float spur = pow(0.5 + 0.5 * cos(3.0 * ang - 3.9 * logR + (w2 - 0.5) * 2.4 + 1.3), 5.0) * 0.35;
+  float armM = clamp(arms + spur, 0.0, 1.0);
+
+  if (uLayer < 0.5) {
+    // Vieilles étoiles jaunes-blanches du disque
+    float oldStar = (0.30 + 0.70 * armM) * diskI;
+    vec3 cOld = vec3(1.00, 0.86, 0.66) * oldStar * 0.9;
+
+    // Amas jeunes bleus (formation stellaire) en nœuds le long des bras
+    float knots = smoothstep(0.52, 0.78, fbm(d * 20.0 + w1 * 3.0));
+    vec3 cBlue = vec3(0.45, 0.66, 1.0) * armM * knots * diskI * 2.4;
+
+    // Régions HII roses (hydrogène ionisé, raie H-alpha)
+    float hiiN = fbm(d * 34.0 - w2 * 2.0);
+    float hii = smoothstep(0.60, 0.86, hiiN) * armM * diskI;
+    vec3 cHii = mix(vec3(1.0, 0.25, 0.50), vec3(1.0, 0.55, 0.70), hiiN) * hii * 1.7;
+
+    // Bulbe central chaud
+    float bulge = exp(-r * 8.5) * 1.8 + exp(-r * 3.6) * 0.30;
+    vec3 cBulge = vec3(1.0, 0.84, 0.58) * bulge;
+
+    // Étoiles individuelles résolues (deux échelles)
+    float st = starPoint(d * 160.0, 0.22, 80.0) + starPoint(d * 380.0, 0.10, 260.0) * 0.8;
+    vec3 cStar = vec3(1.0, 0.96, 0.90) * st * diskI * (0.35 + armM) * 2.2;
+
+    vec3 col = cOld + cBlue + cHii + cBulge + cStar;
+    // Tonemapping filmique et grain photographique (uniquement là où il y a de la lumière)
+    col = 1.0 - exp(-col * 1.35);
+    col += (hash21(gl_FragCoord.xy) - 0.5) * 0.012 * step(0.004, dot(col, vec3(0.333)));
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  } else {
+    // Couloirs de poussière : absorption sur le bord intérieur des bras
+    float lane = pow(0.5 + 0.5 * cos(phase + 0.62), 5.0);
+    float fil = smoothstep(0.42, 0.80, fbm(d * 12.0 + vec2(w2 * 2.5, w1 * 2.0)));
+    float absorb = clamp(lane * fil * diskI * 1.9, 0.0, 0.88);
+    gl_FragColor = vec4(vec3(0.03, 0.018, 0.012), absorb);
+  }
 }
 `;
 
-function buildFallbackGalaxyLayer(layerMode) {
-  const S = 1024, R = S / 2;
+const S = window.innerWidth < 1440 ? 1280 : 1536;
+
+function fallbackGlow() {
   const c = document.createElement('canvas'); c.width = c.height = S;
-  const g = c.getContext('2d');
-  if (layerMode === 2) {
-    const gr = g.createRadialGradient(R, R, 0, R, R, R * 0.55);
-    gr.addColorStop(0, 'rgba(255,246,225,0.95)');
-    gr.addColorStop(0.22, 'rgba(255,198,125,0.52)');
-    gr.addColorStop(0.6, 'rgba(255,155,85,0.12)');
-    gr.addColorStop(1, 'rgba(255,140,70,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, S, S);
-    return c;
-  }
-  for (let i = 0; i < (layerMode === 0 ? 22000 : 7000); i++) {
-    const u = Math.pow(Math.random(), 1.5), r = (0.06 + 0.90 * u) * R;
-    const armOff = layerMode === 1 ? 0.38 : 0.0;
-    const th = (i % 4) * Math.PI * 0.5 + 2.88 * Math.log(1 + r / (R * 0.09)) + armOff + (Math.random() - 0.5) * (layerMode === 1 ? 0.25 : 0.52);
-    const x = R + Math.cos(th) * r, y = R + Math.sin(th) * r;
-    if (layerMode === 1) {
-      g.fillStyle = 'rgba(18, 10, 14, 0.14)';
-      g.fillRect(x, y, 3.2, 3.2);
-    } else {
-      const col = u < 0.2 ? '255,222,175' : (Math.random() < 0.1 ? '255,95,175' : '145,190,255');
-      g.fillStyle = `rgba(${col},${0.2 + Math.random() * 0.55})`;
-      const sz = Math.random() < 0.05 ? 2.1 : 1.15;
-      g.fillRect(x, y, sz, sz);
-    }
-  }
+  const g = c.getContext('2d'), R = S / 2;
+  const gr = g.createRadialGradient(R, R, 0, R, R, R * 0.5);
+  gr.addColorStop(0, 'rgba(255,230,180,1)');
+  gr.addColorStop(0.3, 'rgba(255,190,120,0.4)');
+  gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, S, S);
   return c;
 }
 
-const DISK_RES = 1280;
-const layerArms = bakeProceduralGLSL(DISK_RES, DISK_RES, GALAXY_FRAG, { uLayer: 0.0 }) || buildFallbackGalaxyLayer(0);
-const layerDust = bakeProceduralGLSL(1024, 1024, GALAXY_FRAG, { uLayer: 1.0 }) || buildFallbackGalaxyLayer(1);
-const layerCore = bakeProceduralGLSL(896, 896, GALAXY_FRAG, { uLayer: 2.0 }) || buildFallbackGalaxyLayer(2);
+// Calcul hors écran une seule fois (le rendu est ensuite statique, donc très peu coûteux par trame)
+const emitCv = bakeProceduralGLSL(S, S, GALAXY_FRAG, { uLayer: 0.0 }) || fallbackGlow();
+const dustCv = bakeProceduralGLSL(S, S, GALAXY_FRAG, { uLayer: 1.0 });
 
-let W = 0, H = 0;
+function downscale(src, k) {
+  const c = document.createElement('canvas');
+  c.width = c.height = Math.max(8, S >> k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+// Halo de diffusion : deux échelles de flou obtenues par sous-échantillonnage
+const bloomA = downscale(emitCv, 2);
+const bloomB = downscale(emitCv, 4);
+
+let W = 0, H = 0, fgStars = [];
 const cosmosBg = document.createElement('canvas');
-let fgStars = [];
 
 function buildCosmos() {
   W = cv.width = Math.max(320, window.innerWidth);
@@ -647,51 +635,64 @@ function buildCosmos() {
   cosmosBg.width = W; cosmosBg.height = H;
   const c = cosmosBg.getContext('2d');
 
-  const bg = c.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.65);
-  bg.addColorStop(0.0, '#070b1c');
-  bg.addColorStop(0.55, '#030612');
-  bg.addColorStop(1.0, '#010208');
+  const bg = c.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.hypot(W, H) * 0.6);
+  bg.addColorStop(0, '#0a0e22');
+  bg.addColorStop(0.6, '#040716');
+  bg.addColorStop(1, '#010207');
   c.fillStyle = bg; c.fillRect(0, 0, W, H);
 
-  // Nuages nébulaires lointains du champ profond
-  const nebSpecs = [
-    { x: W * 0.22, y: H * 0.28, r: W * 0.34, col: '42, 68, 145' },
-    { x: W * 0.80, y: H * 0.70, r: W * 0.36, col: '98, 36, 112' },
-    { x: W * 0.65, y: H * 0.22, r: W * 0.26, col: '26, 86, 128' },
-  ];
-  for (const nb of nebSpecs) {
-    const ng = c.createRadialGradient(nb.x, nb.y, 0, nb.x, nb.y, nb.r);
-    ng.addColorStop(0, `rgba(${nb.col}, 0.12)`);
-    ng.addColorStop(1, `rgba(${nb.col}, 0)`);
-    c.fillStyle = ng; c.fillRect(0, 0, W, H);
+  // Nébulosité diffuse du champ profond
+  [[0.18, 0.25, 0.30, '40,60,130'], [0.82, 0.74, 0.34, '110,40,120'], [0.70, 0.18, 0.22, '24,96,140']]
+    .forEach(([x, y, rr, col]) => {
+      const g = c.createRadialGradient(W * x, H * y, 0, W * x, H * y, W * rr);
+      g.addColorStop(0, `rgba(${col},0.10)`);
+      g.addColorStop(1, `rgba(${col},0)`);
+      c.fillStyle = g; c.fillRect(0, 0, W, H);
+    });
+
+  // Galaxies lointaines : petites ellipses floues, orientées au hasard
+  for (let i = 0; i < 26; i++) {
+    const x = hash2(i * 4.1, 8.3) * W, y = hash2(i * 6.7, 2.2) * H;
+    const rr = 1.5 + hash2(i * 3.3, 5.5) * 5;
+    c.save();
+    c.translate(x, y);
+    c.rotate(hash2(i, 1.9) * Math.PI);
+    c.scale(1, 0.45 + hash2(i, 7.7) * 0.4);
+    const g = c.createRadialGradient(0, 0, 0, 0, 0, rr * 3);
+    g.addColorStop(0, 'rgba(230,220,255,0.35)');
+    g.addColorStop(0.4, 'rgba(170,180,255,0.12)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = g;
+    c.beginPath(); c.arc(0, 0, rr * 3, 0, Math.PI * 2); c.fill();
+    c.restore();
   }
 
+  // Champ d'étoiles : petites étoiles fixes + étoiles brillantes à pointes de diffraction
   fgStars = [];
-  const count = Math.min(520, Math.floor((W * H) / 2600));
+  const count = Math.min(900, Math.floor((W * H) / 1800));
   for (let i = 0; i < count; i++) {
-    const x = hash2(i * 3.1, 1.7) * W;
-    const y = hash2(i * 7.3, 4.9) * H;
+    const x = hash2(i * 3.1, 1.7) * W, y = hash2(i * 7.3, 4.9) * H;
     const temp = hash2(i * 2.3, 9.1);
-    const col = temp < 0.26 ? '255,216,178' : (temp < 0.70 ? '236,244,255' : '168,206,255');
+    const col = temp < 0.26 ? '255,214,170' : (temp < 0.72 ? '240,246,255' : '170,205,255');
     const mag = hash2(i * 5.9, 2.7);
-    if (mag > 0.78) {
+    if (mag > 0.93) {
       fgStars.push({
         x, y, col,
-        r: 0.85 + (mag - 0.78) * 5.2,
-        spike: mag > 0.955,
-        depth: 0.4 + (mag - 0.78) * 3.2,
-        sp: 1.3 + mag * 3.1,
+        r: 0.9 + (mag - 0.93) * 14,
+        spike: mag > 0.975,
+        depth: 0.4 + (mag - 0.93) * 4,
+        sp: 0.6 + mag * 1.2,
         ph: i * 1.9,
       });
     } else {
-      c.fillStyle = `rgba(${col},${0.16 + mag * 0.62})`;
-      const sz = mag > 0.48 ? 1.25 : 0.85;
+      c.fillStyle = `rgba(${col},${(0.12 + mag * 0.7).toFixed(3)})`;
+      const sz = mag > 0.6 ? 1.3 : 0.8;
       c.fillRect(x, y, sz, sz);
     }
   }
 }
 buildCosmos();
-window.addEventListener('resize', buildCosmos, { passive: true });
+window.addEventListener('resize', debounce(buildCosmos, 150), { passive: true });
 
 let mx = 0, my = 0, tx = 0, ty = 0;
 window.addEventListener('pointermove', (e) => {
@@ -707,127 +708,68 @@ function frame(now) {
   tAcc += dt;
   const t = tAcc;
 
-  const damp = 1 - Math.exp(-4.5 * dt);
+  const damp = 1 - Math.exp(-3.0 * dt);
   mx += (tx - mx) * damp;
   my += (ty - my) * damp;
 
-  // 1. Fond cosmique profond
+  // 1. Fond du champ profond
   ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
   ctx.drawImage(cosmosBg, 0, 0);
 
-  const cx = W * 0.5 + mx * 16;
-  const cy = H * 0.52 + my * 11;
-  const D = Math.min(W * 1.04, H * 1.78);
-  const tiltScaleY = Math.max(0.32, Math.min(0.68, 0.46 + my * 0.055 + Math.sin(t * 0.06) * 0.02));
-  const roll = -0.34 + mx * 0.06 + Math.cos(t * 0.045) * 0.02;
+  // 2. Galaxie : émission, halo, puis poussière qui assombrit le disque
+  const D = Math.hypot(W, H) * 0.78;
+  const cx = W * 0.5 + mx * 10, cy = H * 0.5 + my * 8;
 
-  // 2. Halo atmosphérique bleu externe du disque galactique
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate(roll);
-  ctx.scale(1, tiltScaleY);
-  const outerHalo = ctx.createRadialGradient(0, 0, D * 0.04, 0, 0, D * 0.52);
-  outerHalo.addColorStop(0.0, 'rgba(255, 206, 145, 0.22)');
-  outerHalo.addColorStop(0.28, 'rgba(92, 134, 255, 0.14)');
-  outerHalo.addColorStop(0.68, 'rgba(58, 86, 205, 0.05)');
-  outerHalo.addColorStop(1.0, 'rgba(20, 35, 110, 0)');
+  ctx.rotate(t * 0.0012); // rotation quasi imperceptible, comme une image fixe
   ctx.globalCompositeOperation = 'lighter';
-  ctx.fillStyle = outerHalo;
-  ctx.beginPath(); ctx.arc(0, 0, D * 0.52, 0, Math.PI * 2); ctx.fill();
-
-  // 3. Disque spiral principal (étoiles OB, régions H-II roses, amas)
-  ctx.save();
-  ctx.rotate(t * 0.058);
-  ctx.drawImage(layerArms, -D * 0.5, -D * 0.5, D, D);
-  ctx.restore();
-
-  // 4. Rotation différentielle : seconde harmonique ténue créant un cisaillement vivant des bras
-  ctx.save();
-  ctx.globalAlpha = 0.34;
-  ctx.rotate(t * 0.074 + 0.18);
-  ctx.drawImage(layerArms, -D * 0.44, -D * 0.44, D * 0.88, D * 0.88);
-  ctx.restore();
+  ctx.drawImage(emitCv, -D / 2, -D / 2, D, D);
+  ctx.globalAlpha = 0.55;
+  ctx.drawImage(bloomA, -D / 2, -D / 2, D, D);
+  ctx.globalAlpha = 0.35;
+  ctx.drawImage(bloomB, -D / 2, -D / 2, D, D);
   ctx.globalAlpha = 1;
-
-  // 5. Couloirs de poussières sombres Beer-Lambert (absorbent réellement la lumière sous-jacente !)
-  ctx.save();
   ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = 0.78;
-  ctx.rotate(t * 0.064);
-  ctx.drawImage(layerDust, -D * 0.48, -D * 0.48, D * 0.96, D * 0.96);
-  ctx.restore();
-  ctx.globalAlpha = 1;
-
-  // 6. Barre galactique et bulbe interne en rotation
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.rotate(t * 0.068);
-  ctx.drawImage(layerCore, -D * 0.42, -D * 0.42, D * 0.84, D * 0.84);
-  ctx.restore();
+  if (dustCv) ctx.drawImage(dustCv, -D / 2, -D / 2, D, D);
   ctx.restore();
 
-  // 7. Bulbe sphérique 3D (moins aplati que le disque équatorial -> vrai relief volumétrique 3D !) + flare anamorphique
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(roll);
+  // 3. Étoiles de premier plan : légère parallaxe, scintillement discret, pointes de diffraction
   ctx.globalCompositeOperation = 'lighter';
-  ctx.scale(1, Math.min(0.88, tiltScaleY * 1.48));
-  const coreR = D * 0.19;
-  const bulge3d = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
-  bulge3d.addColorStop(0.00, 'rgba(255, 250, 238, 0.72)');
-  bulge3d.addColorStop(0.18, 'rgba(255, 214, 152, 0.36)');
-  bulge3d.addColorStop(0.55, 'rgba(255, 168, 96, 0.10)');
-  bulge3d.addColorStop(1.00, 'rgba(255, 140, 75, 0)');
-  ctx.fillStyle = bulge3d;
-  ctx.beginPath(); ctx.arc(0, 0, coreR, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-
-  // Léger flare anamorphique du noyau actif
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(roll);
-  ctx.globalCompositeOperation = 'lighter';
-  const flareW = D * 0.34, flareH = Math.max(2.5, D * 0.007);
-  const fl = ctx.createLinearGradient(-flareW, 0, flareW, 0);
-  fl.addColorStop(0, 'rgba(180, 205, 255, 0)');
-  fl.addColorStop(0.5, `rgba(225, 238, 255, ${(0.18 + 0.04 * Math.sin(t * 1.4)).toFixed(3)})`);
-  fl.addColorStop(1, 'rgba(180, 205, 255, 0)');
-  ctx.fillStyle = fl;
-  ctx.fillRect(-flareW, -flareH, flareW * 2, flareH * 2);
-  ctx.restore();
-
-  // 8. Étoiles de premier plan avec parallaxe 3D, scintillement et aigrettes de diffraction
-  ctx.globalCompositeOperation = 'lighter';
-  for (let i = 0; i < fgStars.length; i++) {
-    const st = fgStars[i];
-    const tw = 0.65 + 0.35 * Math.sin(t * st.sp + st.ph);
+  for (const st of fgStars) {
+    const tw = 0.92 + 0.08 * Math.sin(t * st.sp + st.ph);
     const sx = st.x - mx * 12 * st.depth;
     const sy = st.y - my * 9 * st.depth;
-    ctx.fillStyle = `rgba(${st.col},${(tw * 0.9).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(sx, sy, st.r * (0.88 + tw * 0.2), 0, Math.PI * 2);
-    ctx.fill();
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, st.r * 4);
+    g.addColorStop(0, `rgba(${st.col},${tw.toFixed(3)})`);
+    g.addColorStop(0.25, `rgba(${st.col},${(tw * 0.45).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${st.col},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(sx, sy, st.r * 4, 0, Math.PI * 2); ctx.fill();
     if (st.spike) {
-      const len = st.r * (5.2 + tw * 2.4);
-      ctx.strokeStyle = `rgba(${st.col},${(tw * 0.38).toFixed(3)})`;
-      ctx.lineWidth = 0.9;
+      const len = st.r * (16 + 8 * tw);
+      ctx.strokeStyle = `rgba(${st.col},${(tw * 0.35).toFixed(3)})`;
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(sx - len, sy); ctx.lineTo(sx + len, sy);
       ctx.moveTo(sx, sy - len); ctx.lineTo(sx, sy + len);
       ctx.stroke();
     }
   }
+  ctx.globalCompositeOperation = 'source-over';
 
-  rafId = requestAnimationFrame(frame);
+  if (!arcReduced) rafId = requestAnimationFrame(frame);
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !rafId) {
+  if (!document.hidden && !rafId && !arcReduced) {
     lastTs = performance.now();
     rafId = requestAnimationFrame(frame);
   }
 });
-rafId = requestAnimationFrame(frame);
+if (arcReduced) frame(performance.now());
+else rafId = requestAnimationFrame(frame);
 })();
 """
 )
@@ -867,10 +809,10 @@ def build_wallpaper_html(
         css += _GRADIENT_CSS.replace("__A__", col_a).replace("__B__", col_b).replace("__C__", col_c)
         body = '<div class="wp-grad"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>'
     elif mode == "image":
-        body = f'<img class="wp-img" src="{url}" alt="">'
+        body = f'<img class="wp-img" src="{url}" alt="" decoding="async" fetchpriority="low">'
     else:
         body = (
-            f'<video class="wp-video" src="{url}" autoplay muted loop playsinline></video>'
+            f'<video class="wp-video" src="{url}" autoplay muted loop playsinline preload="metadata"></video>'
             "<script>(()=>{const v=document.querySelector('.wp-video');"
             "if(v){v.muted=true;v.play().catch(()=>{});}})();</script>"
         )
