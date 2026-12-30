@@ -324,6 +324,9 @@ class ArcanumWebView2(QWidget):
         self._webview: Any = None
         self._pending_action: Callable[[], None] | None = None
         self._destroying = False
+        self._newtab_loading = False
+        self._typeahead_buffer: list[str] = []
+        self._typeahead_submit = False
 
         if user_data_folder is None:
             storage_path = profile.persistentStoragePath()
@@ -636,11 +639,20 @@ class ArcanumWebView2(QWidget):
             self._webview.NavigateToString(html_content)
         self.urlChanged.emit(qurl)
         if url_str.startswith(f"{INTERNAL_SCHEME}://newtab"):
+            self._newtab_loading = True
+            self._typeahead_buffer.clear()
+            self._typeahead_submit = False
+            self.setFocus()
             QTimer.singleShot(80, self._focus_webview_programmatically)
 
     def _focus_webview_programmatically(self) -> None:
         if self._controller is None or self._destroying:
             return
+        self._newtab_loading = False
+        buffered = "".join(self._typeahead_buffer)
+        should_submit = self._typeahead_submit
+        self._typeahead_buffer.clear()
+        self._typeahead_submit = False
         try:
             self.setFocus()
             from Microsoft.Web.WebView2.Core import (  # type: ignore[import-untyped]
@@ -650,9 +662,20 @@ class ArcanumWebView2(QWidget):
             self._controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic)
         except Exception:
             pass
-        self._exec_js(
-            "(() => { const inp = document.querySelector('.search-box input'); if (inp) inp.focus(); })();"
-        )
+        if buffered or should_submit:
+            val_js = json.dumps(buffered)
+            submit_js = "if (inp.form) inp.form.requestSubmit();" if should_submit else ""
+            self._exec_js(
+                f"(() => {{ const inp = document.querySelector('.search-box input'); "
+                f"if (!inp) return; inp.focus(); inp.value = {val_js}; "
+                f"inp.dispatchEvent(new Event('input', {{ bubbles: true }})); "
+                f"inp.setSelectionRange(inp.value.length, inp.value.length); "
+                f"{submit_js} }})();"
+            )
+        else:
+            self._exec_js(
+                "(() => { const inp = document.querySelector('.search-box input'); if (inp) inp.focus(); })();"
+            )
 
     def _exec_js(self, script: str, callback: Callable[[Any], None] | None = None) -> None:
         if self._webview is None:
@@ -862,6 +885,29 @@ class ArcanumWebView2(QWidget):
         super().changeEvent(event)
         if event.type() == QEvent.Type.DevicePixelRatioChange:
             self._sync_bounds()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if self._newtab_loading:
+            from PySide6.QtCore import Qt as _Qt
+
+            key = event.key()
+            mods = event.modifiers()
+            if key == _Qt.Key.Key_Backspace:
+                if self._typeahead_buffer:
+                    self._typeahead_buffer.pop()
+                event.accept()
+                return
+            if key in (_Qt.Key.Key_Return, _Qt.Key.Key_Enter):
+                self._typeahead_submit = True
+                event.accept()
+                return
+            if not (mods & (_Qt.KeyboardModifier.ControlModifier | _Qt.KeyboardModifier.AltModifier)):
+                text = event.text()
+                if text and text.isprintable():
+                    self._typeahead_buffer.append(text)
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._destroying = True
