@@ -26,6 +26,7 @@ htmlcov/
 .arcanum-dev-profile/
 
 # IDE & OS
+nuitka-crash-report.xml
 .vscode/
 .idea/
 .DS_Store
