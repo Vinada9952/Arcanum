@@ -114,6 +114,7 @@ class ArcanumWebView(QWebEngineView):
     """Composant d'affichage web enrichi : zoom, menu contextuel, DevTools et compteurs Shield."""
 
     open_link_in_new_tab_requested = Signal(QUrl, bool)  # (url, switch_to_tab)
+    open_link_in_new_window_requested = Signal(QUrl)  # (url)
     inspect_element_requested = Signal(object)  # self (ArcanumWebView)
     internal_search_requested = Signal(str)  # query from arcanum://newtab
     toggle_site_webgl_requested = Signal(str)  # host

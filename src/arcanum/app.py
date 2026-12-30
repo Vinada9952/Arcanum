@@ -232,7 +232,9 @@ class ArcanumApplication:
             extension_manager=self.extension_manager,
             event_bus=self.event_bus,
             is_private=is_private,
-            on_new_window=lambda priv: self.create_window(is_private=priv),
+            on_new_window=lambda priv, urls=None: self._open_focused_window(
+                is_private=priv, initial_urls=urls
+            ),
             on_sync_scripts=self.sync_all_profile_scripts,
             get_workspace_profile=workspace_provider,
             initial_urls=initial_urls,
@@ -247,6 +249,17 @@ class ArcanumApplication:
         )
         window.show()
         return window
+
+    def _open_focused_window(
+        self,
+        *,
+        is_private: bool = False,
+        initial_urls: list[str] | None = None,
+    ) -> MainWindow:
+        win = self.create_window(is_private=is_private, initial_urls=initial_urls)
+        win.raise_()
+        win.activateWindow()
+        return win
 
     def run(self, *, is_private: bool = False, initial_urls: list[str] | None = None) -> int:
         """Ouvre la première fenêtre et lance la boucle d'événements Qt."""

@@ -810,7 +810,20 @@ class MainWindow(QMainWindow):
         self._wire_password_manager(view)
         view.renderer_crashed.connect(self._on_view_renderer_crashed)
         view.toggle_site_webgl_requested.connect(self.toggle_webgl_for_host)
+        if hasattr(view, "open_link_in_new_window_requested"):
+            view.open_link_in_new_window_requested.connect(
+                lambda qurl: self._open_url_in_new_window(qurl.toString())
+            )
         view.page().findTextFinished.connect(self._on_find_result)
+
+    def _open_url_in_new_window(self, url: str) -> None:
+        if self._on_new_window is not None:
+            try:
+                self._on_new_window(self.is_private, [url])
+            except TypeError:
+                win = self._on_new_window(self.is_private)
+                if win is not None and hasattr(win, "navigate_current"):
+                    win.navigate_current(url)
 
     def _wire_password_manager(self, view: ArcanumWebView) -> None:
         if self.password_vault is None:
@@ -1805,7 +1818,30 @@ class MainWindow(QMainWindow):
         self.storage.save_session(all_tabs)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt API)
-        """Sauvegarde la session (tous espaces & îlots), vide les stats et décharge les plugins."""
+        """Confirme si plusieurs fenêtres sont ouvertes, sauvegarde la session et décharge les plugins."""
+        import os
+
+        from PySide6.QtWidgets import QApplication
+
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            other_windows = [
+                w
+                for w in QApplication.topLevelWidgets()
+                if isinstance(w, MainWindow) and w is not self and w.isVisible()
+            ]
+            if other_windows:
+                reply = QMessageBox.question(
+                    self,
+                    "Fermer la fenêtre",
+                    "Plusieurs fenêtres sont ouvertes en même temps.\n"
+                    "Voulez-vous vraiment fermer cette fenêtre ?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+
         self._session_snapshot_timer.stop()
         self._stats_flush_timer.stop()
         self._flush_privacy_stats()
