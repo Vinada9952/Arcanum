@@ -150,7 +150,7 @@ class VideoDownloaderDialog(QDialog):
 
         if not is_yt_dlp_available():
             self.status_label.setText(
-                "Attention : yt-dlp n'est pas installé. Installez-le via : pip install yt-dlp"
+                "Attention : yt-dlp n'est pas installé. Installez-le via : winget install --source winget --id yt-dlp.yt-dlp"
             )
         elif not has_ffmpeg():
             self.status_label.setText(

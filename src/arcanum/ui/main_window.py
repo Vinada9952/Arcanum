@@ -716,6 +716,11 @@ class MainWindow(QMainWindow):
         self.workspace_rail.set_panels(self._panels, "")
         self._save_panels()
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if hasattr(self, "nav_bar") and self.nav_bar.omnibox.hasFocus():
+            self.nav_bar.omnibox.clearFocus()
+        super().mousePressEvent(event)
+
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().resizeEvent(event)
         if hasattr(self, "web_panel") and self.web_panel.is_open():

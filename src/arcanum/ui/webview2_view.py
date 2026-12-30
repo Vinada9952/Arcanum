@@ -394,6 +394,10 @@ class ArcanumWebView2(QWidget):
         wv.WebMessageReceived += self._on_web_message_received
         controller.AcceleratorKeyPressed += self._on_accelerator_key_pressed
         try:
+            controller.GotFocus += self._on_controller_got_focus
+        except Exception:
+            pass
+        try:
             wv.FaviconChanged += self._on_favicon_changed
         except Exception:
             pass
@@ -501,6 +505,13 @@ class ArcanumWebView2(QWidget):
                 0,
                 lambda u=uri: self.open_link_in_new_tab_requested.emit(QUrl(u), True),
             )
+
+    def _on_controller_got_focus(self, _sender: Any, _args: Any) -> None:
+        win = self.window()
+        if win is not None and hasattr(win, "nav_bar"):
+            omnibox = win.nav_bar.omnibox
+            if omnibox.hasFocus():
+                QTimer.singleShot(0, omnibox.clearFocus)
 
     def _on_web_resource_requested(self, _sender: Any, args: Any) -> None:
         if self._blocker is None or not self._blocker.enabled or self._env is None:

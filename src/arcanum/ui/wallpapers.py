@@ -19,9 +19,9 @@ import re
 from collections.abc import Sequence
 
 WALLPAPER_MODES: tuple[tuple[str, str], ...] = (
-    ("none", "Aucun (couleur du thème)"),
-    ("aurora", "Aurores boréales réalistes (procédural)"),
-    ("galaxy", "Galaxie spirale 3D en rotation (procédural)"),
+    ("none", "Aucun"),
+    ("aurora", "Aurores boréales"),
+    ("galaxy", "Galaxie"),
     ("gradient", "Couleurs dynamiques animées"),
     ("image", "Image personnalisée"),
     ("video", "Vidéo en boucle"),
